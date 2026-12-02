@@ -119,19 +119,9 @@ final class ProviderIntegrationManager {
     }
 
     func prepareForMonitoring() async {
-        maintenanceGeneration &+= 1
-        let generation = maintenanceGeneration
         let answering = answersFromNotch()
-        isPerformingMaintenance = true
-        defer {
-            if generation == maintenanceGeneration {
-                isPerformingMaintenance = false
-            }
-        }
-        let preparation = await Task.detached(priority: .utility) { [store] in
-            store.prepareForMonitoringOnDisk(answersFromNotch: answering)
-        }.value
-        guard generation == maintenanceGeneration else { return }
+        guard let preparation = await maintain({ $0.prepareForMonitoringOnDisk(answersFromNotch: answering) })
+        else { return }
         if let error = preparation.error {
             lastError = error
             status = .unavailable("Integration update failed")
@@ -146,24 +136,9 @@ final class ProviderIntegrationManager {
     }
 
     func install() async {
-        maintenanceGeneration &+= 1
-        let generation = maintenanceGeneration
         let answering = answersFromNotch()
-        isPerformingMaintenance = true
-        defer {
-            if generation == maintenanceGeneration {
-                isPerformingMaintenance = false
-            }
-        }
-        let result = await Task.detached(priority: .utility) { [store] () -> Result<Void, Error> in
-            do {
-                try store.install(answersFromNotch: answering)
-                return .success(())
-            } catch {
-                return .failure(error)
-            }
-        }.value
-        guard generation == maintenanceGeneration else { return }
+        guard let result = await maintain({ store in Result { try store.install(answersFromNotch: answering) } })
+        else { return }
         switch result {
         case .success:
             status = hasReceivedEvent ? .connected : .awaitingFirstEvent
@@ -175,23 +150,7 @@ final class ProviderIntegrationManager {
     }
 
     func uninstall() async {
-        maintenanceGeneration &+= 1
-        let generation = maintenanceGeneration
-        isPerformingMaintenance = true
-        defer {
-            if generation == maintenanceGeneration {
-                isPerformingMaintenance = false
-            }
-        }
-        let result = await Task.detached(priority: .utility) { [store] () -> Result<Void, Error> in
-            do {
-                try store.uninstall()
-                return .success(())
-            } catch {
-                return .failure(error)
-            }
-        }.value
-        guard generation == maintenanceGeneration else { return }
+        guard let result = await maintain({ store in Result { try store.uninstall() } }) else { return }
         switch result {
         case .success:
             hasReceivedEvent = false
@@ -201,5 +160,20 @@ final class ProviderIntegrationManager {
             lastError = error.localizedDescription
             status = .unavailable("Removal failed")
         }
+    }
+
+    /// Runs hook file work off the main actor. Returns nil when a newer
+    /// maintenance call started meanwhile, so stale results never land.
+    private func maintain<T: Sendable>(_ work: @escaping @Sendable (ProviderHookStore) -> T) async -> T? {
+        maintenanceGeneration &+= 1
+        let generation = maintenanceGeneration
+        isPerformingMaintenance = true
+        defer {
+            if generation == maintenanceGeneration {
+                isPerformingMaintenance = false
+            }
+        }
+        let result = await Task.detached(priority: .utility) { [store] in work(store) }.value
+        return generation == maintenanceGeneration ? result : nil
     }
 }

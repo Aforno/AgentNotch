@@ -63,15 +63,6 @@ final class AppRuntime {
     /// assumes they ended without a hook. Live events cancel this per session.
     static let unknownSessionGracePeriod: Duration = .seconds(90)
     private static let originExitPollInterval: Duration = .seconds(3)
-    private static let integratedProviders: [AgentProvider] = [
-        .codex,
-        .claudeCode,
-        .grok,
-        .geminiCLI,
-        .antigravity,
-        .openCode,
-        .cursor,
-    ]
 
     init(
         persistence: SessionPersistence = SessionPersistence(),
@@ -111,9 +102,9 @@ final class AppRuntime {
         self.codexHome = codexHome
         self.historyRetentionDays = historyRetentionDays
         activity = AgentActivityService()
-        let integrations = Self.integratedProviders.map { provider in
+        let integrations = IntegratedHookProvider.allCases.map { profile in
             ProviderIntegrationManager(
-                provider: provider,
+                provider: profile.provider,
                 homeDirectoryURL: providerHomeDirectoryURL,
                 bundledRelayURL: bundledRelayURL,
                 answersFromNotch: {
@@ -139,7 +130,7 @@ final class AppRuntime {
         guard let generation = beginStartup() else { return }
         startSocket(generation: generation)
         if answersFromNotch() {
-            _ = startReplySocket()
+            startReplySocket()
         }
         guard await restorePersistedState(generation: generation) else { return }
         completeRestoration(generation: generation)
@@ -172,8 +163,6 @@ final class AppRuntime {
             socketServer = server
             socketStatus = "Listening"
             socketError = nil
-            let path = socketURL.path
-            Self.logger.info("Event socket listening at \(path)")
         } catch {
             socketServer = nil
             socketStatus = "Unavailable"
@@ -183,8 +172,7 @@ final class AppRuntime {
         }
     }
 
-    @discardableResult
-    private func startReplySocket(retryAttempt: Int = 1) -> Bool {
+    private func startReplySocket(retryAttempt: Int = 1) {
         let server = UnixReplyServer(socketURL: replySocketURL) { [weak self] replyIDs in
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -197,9 +185,6 @@ final class AppRuntime {
             replyServer = server
             answerModeAvailability.value = true
             replySocketError = nil
-            let path = replySocketURL.path
-            Self.logger.info("Reply socket listening at \(path)")
-            return true
         } catch {
             replyServer = nil
             liveReplyIDs = []
@@ -207,7 +192,6 @@ final class AppRuntime {
             replySocketError = "Answer from the notch is unavailable: \(error.localizedDescription)"
             Self.logger.error("Reply socket start failed (attempt \(retryAttempt)): \(String(describing: error))")
             scheduleSocketRetry(kind: .reply, generation: lifecycleGeneration, attempt: retryAttempt)
-            return false
         }
     }
 
@@ -255,15 +239,10 @@ final class AppRuntime {
     func applyAnswerFromNotchEnabled(_ enabled: Bool) {
         if enabled {
             if replyServer == nil {
-                _ = startReplySocket()
+                startReplySocket()
             }
         } else {
-            replyRetryTask?.cancel()
-            replyRetryTask = nil
-            replyServer?.stop()
-            replyServer = nil
-            liveReplyIDs = []
-            answerModeAvailability.value = false
+            stopReplySocket()
             replySocketError = nil
         }
         refreshProviderHooks()
@@ -271,16 +250,20 @@ final class AppRuntime {
 
     func applyPrivacyModeEnabled(_ enabled: Bool) {
         if enabled {
-            replyRetryTask?.cancel()
-            replyRetryTask = nil
-            replyServer?.stop()
-            replyServer = nil
-            liveReplyIDs = []
-            answerModeAvailability.value = false
+            stopReplySocket()
         } else if answersFromNotch(), replyServer == nil {
-            _ = startReplySocket()
+            startReplySocket()
         }
         refreshProviderHooks()
+    }
+
+    private func stopReplySocket() {
+        replyRetryTask?.cancel()
+        replyRetryTask = nil
+        replyServer?.stop()
+        replyServer = nil
+        liveReplyIDs = []
+        answerModeAvailability.value = false
     }
 
     private func refreshProviderHooks() {
@@ -395,13 +378,8 @@ final class AppRuntime {
         )
         guard let result else { return false }
         persistScheduler.writesAllowed = result.writesAllowed
-        if result.writesAllowed {
-            persistenceError = result.persistenceError
-            persistenceRecoveryNotice = result.persistenceRecoveryNotice
-        } else {
-            persistenceError = result.persistenceError
-            persistenceRecoveryNotice = nil
-        }
+        persistenceError = result.persistenceError
+        persistenceRecoveryNotice = result.writesAllowed ? result.persistenceRecoveryNotice : nil
         return true
     }
 
@@ -461,12 +439,7 @@ final class AppRuntime {
         socketServer = nil
         socketRetryTask?.cancel()
         socketRetryTask = nil
-        replyServer?.stop()
-        replyServer = nil
-        replyRetryTask?.cancel()
-        replyRetryTask = nil
-        liveReplyIDs = []
-        answerModeAvailability.value = false
+        stopReplySocket()
     }
 
     private func schedulePersist() {
@@ -491,7 +464,7 @@ final class AppRuntime {
         let sessionID = event.sessionId
         let previousState = activity.session(id: sessionID)?.state
         guard activity.ingest(event) else { return }
-        if event.resolvedState == .completed || event.resolvedState == .failed {
+        if event.resolvedState.isTerminal {
             pruneHistory()
         }
         if event.metadata?["source"] != "self-test" {
@@ -506,7 +479,7 @@ final class AppRuntime {
            notify,
            !isInternalHelper
         {
-            notifications.deliverAttention(for: session, waitingCount: activity.attentionCount)
+            notifications.deliverAttention(for: session, waitingCount: activity.notchSnapshot.attentionCount)
         } else if session.state == .failed, previousState != .failed, notify, !isInternalHelper {
             notifications.deliverFailure(for: session)
         } else if previousState == .waitingForUser && session.state != .waitingForUser

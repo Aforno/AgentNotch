@@ -106,7 +106,7 @@ struct NotchRootView: View {
         if focusedAttentionSession == nil,
            let finishedFlashID,
            let session = activity.session(id: finishedFlashID),
-           session.state == .completed || session.state == .failed {
+           session.state.isTerminal {
             return .finished(finishedFlashID)
         }
         if isHovering { return .list }
@@ -334,11 +334,7 @@ struct NotchRootView: View {
                 onSizeChange(CGSize(width: newValue.width, height: newValue.height), false)
             }
         } else {
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
-                applyDrawnLayout(newValue)
-            }
+            withoutAnimation { applyDrawnLayout(newValue) }
             onSizeChange(CGSize(width: newValue.width, height: newValue.height), false)
         }
     }
@@ -488,10 +484,14 @@ struct NotchRootView: View {
         if motionEnabled {
             withAnimation(.spring(response: 0.32, dampingFraction: 0.85), change)
         } else {
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction, change)
+            withoutAnimation(change)
         }
+    }
+
+    private func withoutAnimation(_ change: () -> Void) {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction, change)
     }
 
     /// Announces the newest top-level session that just completed or failed.
@@ -500,7 +500,7 @@ struct NotchRootView: View {
         let finished = endedIDs
             .compactMap { activity.session(id: $0) }
             .filter { !$0.isSubagent && !$0.isInternalHelper }
-            .filter { $0.state == .completed || $0.state == .failed }
+            .filter { $0.state.isTerminal }
             .max { $0.updatedAt < $1.updatedAt }
         guard let finished else { return }
 
@@ -525,9 +525,7 @@ struct NotchRootView: View {
     /// One soft orange pass around the island when a new prompt arrives.
     private func pulseAttention() {
         guard motionEnabled else { return }
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) { attentionGlow = 1 }
+        withoutAnimation { attentionGlow = 1 }
         withAnimation(.easeOut(duration: 1.4).delay(0.25)) { attentionGlow = 0 }
     }
 

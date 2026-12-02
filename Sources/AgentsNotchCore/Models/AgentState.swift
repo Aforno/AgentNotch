@@ -23,6 +23,11 @@ public enum AgentState: String, Codable, CaseIterable, Sendable {
         }
     }
 
+    /// Completed or failed: the session has settled and will not resume on its own.
+    public var isTerminal: Bool {
+        self == .completed || self == .failed
+    }
+
     public var needsAttention: Bool {
         self == .waitingForUser || self == .failed
     }

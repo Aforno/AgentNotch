@@ -31,7 +31,7 @@ final class AgentActivityServiceTests: XCTestCase {
         XCTAssertEqual(service.sessions[0].task, "Fix authentication")
         XCTAssertEqual(service.sessions[0].state, .editing)
         XCTAssertEqual(service.sessions[0].recentFiles, ["Sources/AuthService.swift"])
-        XCTAssertEqual(service.activeSessions.count, 1)
+        XCTAssertEqual(service.notchSnapshot.activeSessions.count, 1)
     }
 
     @MainActor
@@ -93,7 +93,7 @@ final class AgentActivityServiceTests: XCTestCase {
             timestamp: base.addingTimeInterval(4)
         ))
 
-        XCTAssertEqual(service.activeProviders, [.codex, .claudeCode])
+        XCTAssertEqual(service.notchSnapshot.activeProviders, [.codex, .claudeCode])
     }
 
     @MainActor

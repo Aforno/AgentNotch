@@ -342,7 +342,7 @@ final class SessionPersistenceTests: XCTestCase {
             grokHome: grokHome
         )
         await firstRuntime.start()
-        XCTAssertEqual(firstRuntime.activity.listSessions.map(\.id), ["codex:newer", "grok:parent"])
+        XCTAssertEqual(firstRuntime.activity.notchSnapshot.listSessions.map(\.id), ["codex:newer", "grok:parent"])
         let repaired = try XCTUnwrap(firstRuntime.activity.sessions.first { $0.id == "grok:parent" })
         XCTAssertEqual(repaired.updatedAt, workflowUpdatedAt)
         XCTAssertEqual(repaired.completedAt, workflowUpdatedAt)
@@ -359,7 +359,7 @@ final class SessionPersistenceTests: XCTestCase {
         await secondRuntime.start()
         let restoredAgain = try XCTUnwrap(secondRuntime.activity.sessions.first { $0.id == "grok:parent" })
         XCTAssertEqual(restoredAgain, repaired)
-        XCTAssertEqual(secondRuntime.activity.listSessions.map(\.id), ["codex:newer", "grok:parent"])
+        XCTAssertEqual(secondRuntime.activity.notchSnapshot.listSessions.map(\.id), ["codex:newer", "grok:parent"])
         secondRuntime.stop()
     }
 

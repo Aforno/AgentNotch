@@ -21,7 +21,10 @@ struct AgentRowView: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: DynamicIslandSpacing.related) {
                     if session.isSubagent {
-                        RowChip(text: subagentLabel)
+                        NotchChip(text: subagentLabel)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .frame(maxWidth: 132, alignment: .leading)
                     }
 
                     if !taskTitle.isEmpty {
@@ -35,7 +38,10 @@ struct AgentRowView: View {
                     // in similar repos, so it holds its width and lets the task
                     // title truncate instead.
                     if let projectChip {
-                        RowChip(text: projectChip)
+                        NotchChip(text: projectChip)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .frame(maxWidth: 132, alignment: .leading)
                             .layoutPriority(1)
                     }
                 }
@@ -199,22 +205,6 @@ struct ElapsedLabel: View {
     }
 }
 
-private struct RowChip: View {
-    let text: String
-
-    var body: some View {
-        Text(text)
-            .font(NotchWindowFont.footnoteEmphasis)
-            .foregroundStyle(NotchWindowPalette.secondaryText)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 3)
-            .background(NotchWindowPalette.raisedStrong, in: Capsule())
-            .lineLimit(1)
-            .truncationMode(.middle)
-            .frame(maxWidth: 132, alignment: .leading)
-    }
-}
-
 private struct AttentionInlineSummary: View {
     let session: AgentSession
 
@@ -305,9 +295,6 @@ private struct ActiveAgentCountView: View {
 
 enum AgentRowPresentation {
     static let maximumVisibleSteps = 6
-    static func projectName(for session: AgentSession) -> String? {
-        session.projectName
-    }
 
     static func formattedRole(_ role: String?) -> String {
         let trimmed = role?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -322,46 +309,29 @@ enum AgentRowPresentation {
     /// Combined single-line description. Still the source for accessibility and
     /// for deciding whether the activity line would just repeat the title.
     static func headline(for session: AgentSession, privacyModeEnabled: Bool) -> String {
-        let project = projectName(for: session)
-        if privacyModeEnabled {
-            return project ?? "Private activity"
+        let title = taskTitle(for: session, privacyModeEnabled: privacyModeEnabled)
+        guard let project = projectChip(for: session, privacyModeEnabled: privacyModeEnabled) else {
+            return title
         }
-
-        let task = AgentTaskTitle.displayable(session.task)
-        if session.isSubagent {
-            return task ?? ""
-        }
-
-        switch (task, project) {
-        case let (task?, project?) where task != project:
-            return "\(task) · \(project)"
-        case let (task?, _):
-            return task
-        case let (nil, project?):
-            return project
-        case (nil, nil):
-            return session.currentActivity
-        }
+        return "\(title) · \(project)"
     }
 
     static func taskTitle(for session: AgentSession, privacyModeEnabled: Bool) -> String {
-        let project = projectName(for: session)
         if privacyModeEnabled {
-            return project ?? "Private activity"
+            return session.projectName ?? "Private activity"
         }
-
         let task = AgentTaskTitle.displayable(session.task)
         if session.isSubagent {
             return task ?? ""
         }
-        return task ?? project ?? session.currentActivity
+        return task ?? session.projectName ?? session.currentActivity
     }
 
     /// The project pill, shown only when it adds information the task title does
     /// not already carry. Subagents inherit their parent's project.
     static func projectChip(for session: AgentSession, privacyModeEnabled: Bool) -> String? {
         guard !privacyModeEnabled, !session.isSubagent else { return nil }
-        guard let project = projectName(for: session) else { return nil }
+        guard let project = session.projectName else { return nil }
         guard let task = AgentTaskTitle.displayable(session.task), task != project else { return nil }
         return project
     }

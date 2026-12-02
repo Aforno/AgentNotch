@@ -57,16 +57,10 @@ private struct SessionIndexRecord: Decodable {
     let id: String?
     let threadName: String?
 
-    private enum CodingKeys: String, CodingKey {
-        case id
-        case threadName
-        case thread_name
-    }
-
     init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = container.lossyString(forKeys: .id)
+        let container = try decoder.container(keyedBy: AnyCodingKey.self)
+        id = container.first(String.self, "id")
         // Prefer the historical snake_case spelling when both aliases exist.
-        threadName = container.lossyString(forKeys: .thread_name, .threadName)
+        threadName = container.first(String.self, "thread_name", "threadName")
     }
 }

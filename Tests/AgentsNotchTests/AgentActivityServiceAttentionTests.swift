@@ -21,7 +21,7 @@ extension AgentActivityServiceTests {
         ))
 
         XCTAssertEqual(service.sessions.first?.id, "claude-code:waiting")
-        XCTAssertEqual(service.attentionCount, 1)
+        XCTAssertEqual(service.notchSnapshot.attentionCount, 1)
     }
 
     @MainActor
@@ -50,9 +50,9 @@ extension AgentActivityServiceTests {
             timestamp: base.addingTimeInterval(2)
         ))
 
-        XCTAssertEqual(service.attentionSessions.map(\.id), ["claude-code:newer", "codex:older"])
-        XCTAssertEqual(service.attentionCount, 2)
-        XCTAssertEqual(service.attentionSession?.id, "claude-code:newer")
+        XCTAssertEqual(service.notchSnapshot.attentionSessions.map(\.id), ["claude-code:newer", "codex:older"])
+        XCTAssertEqual(service.notchSnapshot.attentionCount, 2)
+        XCTAssertEqual(service.notchSnapshot.attentionSession?.id, "claude-code:newer")
     }
 
     @MainActor
@@ -254,9 +254,9 @@ extension AgentActivityServiceTests {
             ))
         }
 
-        XCTAssertEqual(service.listSessions.map(\.id), ["grok:workflow"])
+        XCTAssertEqual(service.notchSnapshot.listSessions.map(\.id), ["grok:workflow"])
         XCTAssertEqual(service.children(of: "grok:workflow").count, 4)
-        XCTAssertEqual(service.activeGroupCount, 1)
+        XCTAssertEqual(service.notchSnapshot.activeGroupCount, 1)
     }
 
     @MainActor
@@ -280,8 +280,8 @@ extension AgentActivityServiceTests {
             timestamp: base.addingTimeInterval(10)
         ))
 
-        XCTAssertEqual(service.listSessions.map(\.id), ["codex:active", "codex:done-4", "codex:done-3"])
-        XCTAssertEqual(service.listSessions.count, 3)
+        XCTAssertEqual(service.notchSnapshot.listSessions.map(\.id), ["codex:active", "codex:done-4", "codex:done-3"])
+        XCTAssertEqual(service.notchSnapshot.listSessions.count, 3)
     }
 
     @MainActor
@@ -305,7 +305,7 @@ extension AgentActivityServiceTests {
             timestamp: base.addingTimeInterval(20)
         ))
 
-        XCTAssertEqual(service.listSessions.map(\.id), ["claude-code:done", "codex:active-3", "codex:active-2"])
+        XCTAssertEqual(service.notchSnapshot.listSessions.map(\.id), ["claude-code:done", "codex:active-3", "codex:active-2"])
     }
 
     @MainActor
@@ -337,7 +337,7 @@ extension AgentActivityServiceTests {
             ))
         }
 
-        XCTAssertFalse(service.listSessions.contains { $0.id == "codex:waiting-parent" })
+        XCTAssertFalse(service.notchSnapshot.listSessions.contains { $0.id == "codex:waiting-parent" })
         XCTAssertEqual(service.notchSnapshot.attentionSession?.id, "codex:waiting-parent")
         XCTAssertTrue(service.notchSnapshot.relatedSessions.contains { $0.id == "codex:waiting-parent" })
         XCTAssertTrue(service.notchSnapshot.relatedSessions.contains { $0.id == "codex:waiting-child" })
@@ -394,7 +394,7 @@ extension AgentActivityServiceTests {
             timestamp: base
         ))
 
-        XCTAssertEqual(service.listSessions.map(\.id), ["codex:real"])
+        XCTAssertEqual(service.notchSnapshot.listSessions.map(\.id), ["codex:real"])
         XCTAssertTrue(service.sessions.contains { $0.id == "codex:memory" })
     }
 
@@ -432,14 +432,14 @@ extension AgentActivityServiceTests {
             timestamp: base
         ))
 
-        XCTAssertEqual(service.activeSessions.map(\.id), ["codex:real"])
-        XCTAssertEqual(service.activeGroupCount, 1)
-        XCTAssertEqual(service.listSessions.map(\.id), ["codex:real"])
+        XCTAssertEqual(service.notchSnapshot.activeSessions.map(\.id), ["codex:real"])
+        XCTAssertEqual(service.notchSnapshot.activeGroupCount, 1)
+        XCTAssertEqual(service.notchSnapshot.listSessions.map(\.id), ["codex:real"])
         XCTAssertTrue(service.sessions.contains { $0.id == "codex:commit-helper" })
-        XCTAssertTrue(service.attentionSessions.isEmpty)
-        XCTAssertNil(service.attentionSession)
+        XCTAssertTrue(service.notchSnapshot.attentionSessions.isEmpty)
+        XCTAssertNil(service.notchSnapshot.attentionSession)
         XCTAssertNil(service.attentionEvent)
-        XCTAssertEqual(service.attentionCount, 0)
+        XCTAssertEqual(service.notchSnapshot.attentionCount, 0)
     }
 
     @MainActor
@@ -478,8 +478,8 @@ extension AgentActivityServiceTests {
         ))
 
         XCTAssertEqual(service.sessions.first { $0.id == "codex:commit-helper" }?.task, "Generate commit message")
-        XCTAssertEqual(service.activeSessions.map(\.id), ["codex:real"])
-        XCTAssertEqual(service.listSessions.map(\.id), ["codex:real"])
+        XCTAssertEqual(service.notchSnapshot.activeSessions.map(\.id), ["codex:real"])
+        XCTAssertEqual(service.notchSnapshot.listSessions.map(\.id), ["codex:real"])
         XCTAssertTrue(service.sessions.contains { $0.id == "codex:commit-helper" })
     }
 
@@ -516,11 +516,11 @@ extension AgentActivityServiceTests {
             timestamp: base.addingTimeInterval(1)
         ))
 
-        XCTAssertEqual(service.attentionSessions.map(\.id), ["codex:real"])
-        XCTAssertEqual(service.attentionSession?.id, "codex:real")
+        XCTAssertEqual(service.notchSnapshot.attentionSessions.map(\.id), ["codex:real"])
+        XCTAssertEqual(service.notchSnapshot.attentionSession?.id, "codex:real")
         XCTAssertEqual(service.attentionEvent?.sessionId, "codex:real")
-        XCTAssertEqual(service.attentionCount, 1)
-        XCTAssertFalse(service.listSessions.contains { $0.id == "codex:commit-helper" })
+        XCTAssertEqual(service.notchSnapshot.attentionCount, 1)
+        XCTAssertFalse(service.notchSnapshot.listSessions.contains { $0.id == "codex:commit-helper" })
     }
 
     @MainActor
@@ -573,9 +573,9 @@ extension AgentActivityServiceTests {
             ($0.task ?? "").localizedCaseInsensitiveContains("using the supplied git context")
         })
         XCTAssertTrue(helper.isInternalHelper)
-        XCTAssertEqual(service.activeSessions.map(\.id), ["codex:real"])
-        XCTAssertEqual(service.listSessions.map(\.id), ["codex:real"])
-        XCTAssertEqual(service.activeGroupCount, 1)
+        XCTAssertEqual(service.notchSnapshot.activeSessions.map(\.id), ["codex:real"])
+        XCTAssertEqual(service.notchSnapshot.listSessions.map(\.id), ["codex:real"])
+        XCTAssertEqual(service.notchSnapshot.activeGroupCount, 1)
     }
 
     @MainActor
@@ -611,13 +611,13 @@ extension AgentActivityServiceTests {
             timestamp: base
         ))
 
-        XCTAssertEqual(service.activeSessions.map(\.id), ["codex:real"])
-        XCTAssertEqual(service.listSessions.map(\.id), ["codex:real"])
-        XCTAssertEqual(service.activeGroupCount, 1)
+        XCTAssertEqual(service.notchSnapshot.activeSessions.map(\.id), ["codex:real"])
+        XCTAssertEqual(service.notchSnapshot.listSessions.map(\.id), ["codex:real"])
+        XCTAssertEqual(service.notchSnapshot.activeGroupCount, 1)
         XCTAssertTrue(service.sessions.contains { $0.id == "codex:commit-helper" })
         XCTAssertTrue(service.sessions.contains { $0.id == "codex:commit-helper-child" })
-        XCTAssertTrue(service.attentionSessions.isEmpty)
-        XCTAssertNil(service.attentionSession)
+        XCTAssertTrue(service.notchSnapshot.attentionSessions.isEmpty)
+        XCTAssertNil(service.notchSnapshot.attentionSession)
     }
 
     @MainActor

@@ -13,6 +13,14 @@ protocol HookInstallStrategy: Sendable {
     func updateIfNeeded(io: HookConfigurationIO, relay: HookRelayIdentity) throws
 }
 
+extension HookInstallStrategy {
+    /// Reinstalls only when the current relay is missing or stale.
+    func updateIfNeeded(io: HookConfigurationIO, relay: HookRelayIdentity) throws {
+        guard !containsCurrentRelay(io: io, relay: relay) else { return }
+        try install(io: io, relay: relay)
+    }
+}
+
 struct HookConfigurationIO {
     let fileSystem: ProviderFileSystem
 
@@ -196,11 +204,6 @@ struct GroupedHooksInstall: HookInstallStrategy {
         containsCurrentRelay(io: io, relay: relay) || hasAnyOwnedHandler(io: io, relay: relay)
     }
 
-    func updateIfNeeded(io: HookConfigurationIO, relay: HookRelayIdentity) throws {
-        guard !containsCurrentRelay(io: io, relay: relay) else { return }
-        try install(io: io, relay: relay)
-    }
-
     /// Events a previous release installed but this one no longer observes
     /// (Claude Code retired `StopCancelled`). Their handlers still fire the
     /// relay, so drop ours and leave anything the user added.
@@ -360,11 +363,6 @@ struct CursorHooksInstall: HookInstallStrategy {
         containsCurrentRelay(io: io, relay: relay) || hasAnyOwnedHandler(io: io, relay: relay)
     }
 
-    func updateIfNeeded(io: HookConfigurationIO, relay: HookRelayIdentity) throws {
-        guard !containsCurrentRelay(io: io, relay: relay) else { return }
-        try install(io: io, relay: relay)
-    }
-
     private func hasAnyOwnedHandler(io: HookConfigurationIO, relay: HookRelayIdentity) -> Bool {
         guard let configuration = try? io.readRoot(at: hooksURL),
               let hooks = try? io.hooksDictionary(in: configuration.root, hooksURL: hooksURL)
@@ -400,8 +398,7 @@ struct OpenCodePluginInstall: HookInstallStrategy {
         }
     }
 
-    func uninstall(io: HookConfigurationIO, relay: HookRelayIdentity) throws {
-        _ = relay
+    func uninstall(io: HookConfigurationIO, relay _: HookRelayIdentity) throws {
         guard io.fileExists(at: hooksURL) else { return }
         let data = try io.readData(at: hooksURL)
         guard OpenCodePluginTemplate.isOwned(data) else { return }
@@ -499,11 +496,6 @@ struct AntigravityHooksInstall: HookInstallStrategy {
     func looksInstalled(io: HookConfigurationIO, relay: HookRelayIdentity) -> Bool {
         containsCurrentRelay(io: io, relay: relay)
             || namedHook(io: io).map { hasOwnedHandler(in: $0, relay: relay) } == true
-    }
-
-    func updateIfNeeded(io: HookConfigurationIO, relay: HookRelayIdentity) throws {
-        guard !containsCurrentRelay(io: io, relay: relay) else { return }
-        try install(io: io, relay: relay)
     }
 
     private func namedHook(io: HookConfigurationIO) -> [String: Any]? {

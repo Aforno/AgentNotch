@@ -2,13 +2,14 @@ import AgentsNotchCore
 import Foundation
 
 /// Providers with installable observer hooks and their configuration.
+/// Case order is the order Setup and Settings list them.
 enum IntegratedHookProvider: String, CaseIterable, Sendable {
     case codex
     case claudeCode = "claude-code"
     case grok
-    case openCode = "opencode"
     case geminiCLI = "gemini-cli"
     case antigravity
+    case openCode = "opencode"
     case cursor
 
     var provider: AgentProvider { AgentProvider(rawValue: rawValue) }

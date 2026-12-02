@@ -26,11 +26,8 @@ struct OriginActivationService {
 
     init(
         openURL: @escaping (URL) -> Bool = { NSWorkspace.shared.open($0) },
-        processAlive: @escaping (Int32) -> Bool = { pid in
-            guard pid > 0 else { return false }
-            return kill(pid, 0) == 0
-        },
-        processStartedAt: @escaping (Int32) -> Date? = { AgentProcessIdentity.startedAt(for: $0) },
+        processAlive: @escaping (Int32) -> Bool = AgentProcessIdentity.isAlive,
+        processStartedAt: @escaping (Int32) -> Date? = AgentProcessIdentity.startedAt(for:),
         activateProcess: @escaping (Int32) -> Bool = { pid in
             guard let application = NSRunningApplication(processIdentifier: pid),
                   application.activationPolicy != .prohibited

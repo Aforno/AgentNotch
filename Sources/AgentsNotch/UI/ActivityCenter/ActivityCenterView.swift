@@ -8,11 +8,11 @@ struct ActivityCenterView: View {
     @State private var searchText = ""
     // Filter dimensions are the supported set. Do not add another filter
     // axis here; Activity Center is a second surface on a notch product.
-    @AppStorage("activityProviderFilter") private var providerFilter = "all"
-    @AppStorage("activityStatusFilter") private var statusFilterRaw = ActivityStatusFilter.all.rawValue
-    @AppStorage("activityProjectFilter") private var projectFilter = "all"
-    @AppStorage("activityDateFilter") private var dateFilterRaw = ActivityDateFilter.all.rawValue
-    @AppStorage("activityGroupingMode") private var groupingModeRaw = ActivityGroupingMode.grouped.rawValue
+    @AppStorage(AppPreferences.Key.activityProviderFilter) private var providerFilter = "all"
+    @AppStorage(AppPreferences.Key.activityStatusFilter) private var statusFilter = ActivityStatusFilter.all
+    @AppStorage(AppPreferences.Key.activityProjectFilter) private var projectFilter = "all"
+    @AppStorage(AppPreferences.Key.activityDateFilter) private var dateFilter = ActivityDateFilter.all
+    @AppStorage(AppPreferences.Key.activityGroupingMode) private var groupingMode = ActivityGroupingMode.grouped
     @State private var confirmsClearHistory = false
     @State private var projection = ActivityCenterProjection()
     @State private var searchTask: Task<Void, Never>?
@@ -27,8 +27,8 @@ struct ActivityCenterView: View {
                 sessionCount: projection.sessionCount,
                 activeCount: projection.activeCount,
                 attentionCount: projection.attentionCount,
-                statusFilter: statusFilterBinding,
-                groupingMode: groupingModeBinding,
+                statusFilter: $statusFilter,
+                groupingMode: $groupingMode,
                 canClearHistory: projection.hasRecentSessions,
                 requestClearHistory: { confirmsClearHistory = true }
             )
@@ -64,7 +64,6 @@ struct ActivityCenterView: View {
             Text("Active and waiting sessions will be kept.")
         }
         .onAppear {
-            normalizePersistedFilters()
             refreshProjection()
             synchronizeSelection()
             handleSearchRequest()
@@ -74,23 +73,11 @@ struct ActivityCenterView: View {
             refreshProjection()
             synchronizeSelection()
         }
-        .onChange(of: providerFilter) { _, _ in
+        .onChange(of: [providerFilter, statusFilter.rawValue, projectFilter, dateFilter.rawValue]) { _, _ in
             refreshProjection()
             synchronizeSelection()
         }
-        .onChange(of: statusFilterRaw) { _, _ in
-            refreshProjection()
-            synchronizeSelection()
-        }
-        .onChange(of: projectFilter) { _, _ in
-            refreshProjection()
-            synchronizeSelection()
-        }
-        .onChange(of: dateFilterRaw) { _, _ in
-            refreshProjection()
-            synchronizeSelection()
-        }
-        .onChange(of: groupingModeRaw) { _, _ in synchronizeSelection() }
+        .onChange(of: groupingMode) { _, _ in synchronizeSelection() }
         .onChange(of: searchText) { _, _ in scheduleSearchRefresh() }
         .onChange(of: projection.filteredSessionIDs) { _, _ in synchronizeSelection() }
         .onChange(of: runtime.requestedSessionID) { _, requested in
@@ -115,9 +102,9 @@ struct ActivityCenterView: View {
             projection: projection,
             searchText: $searchText,
             providerFilter: $providerFilter,
-            statusFilter: statusFilterBinding,
+            statusFilter: $statusFilter,
             projectFilter: $projectFilter,
-            dateFilter: dateFilterBinding,
+            dateFilter: $dateFilter,
             groupingMode: groupingMode,
             selection: selection,
             expandedGroupIDs: expandedGroupIDs,
@@ -154,39 +141,6 @@ struct ActivityCenterView: View {
         return projection.session(id: selection)
     }
 
-    private var statusFilter: ActivityStatusFilter {
-        ActivityStatusFilter(rawValue: statusFilterRaw) ?? .all
-    }
-
-    private var dateFilter: ActivityDateFilter {
-        ActivityDateFilter.fromPersistedValue(dateFilterRaw)
-    }
-
-    private var groupingMode: ActivityGroupingMode {
-        ActivityGroupingMode(rawValue: groupingModeRaw) ?? .grouped
-    }
-
-    private var statusFilterBinding: Binding<ActivityStatusFilter> {
-        Binding(
-            get: { statusFilter },
-            set: { statusFilterRaw = $0.rawValue }
-        )
-    }
-
-    private var dateFilterBinding: Binding<ActivityDateFilter> {
-        Binding(
-            get: { dateFilter },
-            set: { dateFilterRaw = $0.rawValue }
-        )
-    }
-
-    private var groupingModeBinding: Binding<ActivityGroupingMode> {
-        Binding(
-            get: { groupingMode },
-            set: { groupingModeRaw = $0.rawValue }
-        )
-    }
-
     private var visibleSessionIDs: [String] {
         guard groupingMode == .grouped else { return projection.filteredSessions.map(\.id) }
         return projection.projectGroups.flatMap { project in
@@ -198,9 +152,9 @@ struct ActivityCenterView: View {
 
     private func revealAndSelect(_ sessionID: String) {
         providerFilter = "all"
-        statusFilterRaw = ActivityStatusFilter.all.rawValue
+        statusFilter = .all
         projectFilter = "all"
-        dateFilterRaw = ActivityDateFilter.all.rawValue
+        dateFilter = .all
         searchText = ""
         expandGroup(containing: sessionID)
         selection = sessionID
@@ -304,10 +258,4 @@ struct ActivityCenterView: View {
         isSearchFocused = true
     }
 
-    private func normalizePersistedFilters() {
-        let normalizedDate = ActivityDateFilter.fromPersistedValue(dateFilterRaw).rawValue
-        if dateFilterRaw != normalizedDate {
-            dateFilterRaw = normalizedDate
-        }
-    }
 }

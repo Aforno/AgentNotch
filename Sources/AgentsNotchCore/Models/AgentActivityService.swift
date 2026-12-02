@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 import Observation
 import os
@@ -67,44 +66,8 @@ public final class AgentActivityService {
         publishNotchSnapshot()
     }
 
-    public var activeSessions: [AgentSession] {
-        notchSnapshot.activeSessions
-    }
-
-    /// Active provider identities ordered by their most recently updated
-    /// session. A provider appears once even when it has multiple agents or
-    /// subagents running concurrently.
-    public var activeProviders: [AgentProvider] {
-        notchSnapshot.activeProviders
-    }
-
-    public var activeGroupCount: Int {
-        notchSnapshot.activeGroupCount
-    }
-
     public var recentSessions: [AgentSession] {
         sessions.filter { !$0.isActive }
-    }
-
-    public var attentionSessions: [AgentSession] {
-        notchSnapshot.attentionSessions
-    }
-
-    public var attentionSession: AgentSession? {
-        notchSnapshot.attentionSession
-    }
-
-    /// Parent sessions followed by their descendants. A child that needs
-    /// attention promotes its whole agent group without losing the hierarchy.
-    public var hierarchicalSessions: [AgentSession] {
-        index.hierarchicalSessions
-    }
-
-    /// Sessions for the expanded notch list: the three most recently updated
-    /// agent groups. Active work still drives the collapsed count, but never
-    /// expands this list beyond the explicit three-row presentation policy.
-    public var listSessions: [AgentSession] {
-        notchSnapshot.listSessions
     }
 
     public func children(of sessionID: String) -> [AgentSession] {
@@ -122,10 +85,6 @@ public final class AgentActivityService {
 
     public var sessionIndex: SessionIndex {
         index
-    }
-
-    public var attentionCount: Int {
-        notchSnapshot.attentionCount
     }
 
     @discardableResult
@@ -179,7 +138,7 @@ public final class AgentActivityService {
         // descendants so composite subagent rows do not stay isActive after the
         // parent ends without a per-child SubagentStop.
         let cascadedTerminal = advancesCurrentState
-            && (event.resolvedState == .completed || event.resolvedState == .failed)
+            && event.resolvedState.isTerminal
         if cascadedTerminal {
             _ = completeActiveDescendants(
                 of: event.sessionId,
@@ -288,15 +247,11 @@ public final class AgentActivityService {
     /// of inventing a completion; a later live event or grace-period expiry
     /// resolves them.
     public func reconcileUnverifiedActiveSessions(
-        processAlive: (Int32) -> Bool = { pid in
-            guard pid > 0 else { return false }
-            return kill(pid, 0) == 0
-        },
+        processAlive: ((Int32) -> Bool)? = nil,
         processStartedAt: ((Int32) -> Date?)? = nil
     ) {
-        let resolveProcessStart = processStartedAt ?? { pid in
-            AgentProcessIdentity.startedAt(for: pid)
-        }
+        let processAlive = processAlive ?? AgentProcessIdentity.isAlive
+        let processStartedAt = processStartedAt ?? AgentProcessIdentity.startedAt(for:)
         var changed = false
         for index in sessions.indices where sessions[index].isActive {
             if sessions[index].state == .unknown {
@@ -306,15 +261,10 @@ public final class AgentActivityService {
                origin.processIdentifier != nil,
                !origin.matchesRunningProcess(
                    processAlive: processAlive,
-                   currentStartedAt: resolveProcessStart
+                   currentStartedAt: processStartedAt
                )
             {
-                let completedAt = sessions[index].updatedAt
-                let parentID = sessions[index].id
-                sessions[index].complete(as: .completed, at: completedAt)
-                // Match ingest: active/waiting children under a terminal parent
-                // must not linger as attention pins after the origin dies.
-                completeActiveDescendants(of: parentID, as: .completed, at: completedAt)
+                completeWithDescendants(at: index)
                 changed = true
                 continue
             }
@@ -337,27 +287,20 @@ public final class AgentActivityService {
     /// Completes exit-watched sessions whose agent process is gone, e.g. a
     /// Cursor CLI whose terminal was closed before `stop`/`sessionEnd` fired.
     public func completeSessionsWithExitedOrigins(
-        processAlive: (Int32) -> Bool = { pid in
-            guard pid > 0 else { return false }
-            return kill(pid, 0) == 0
-        },
+        processAlive: ((Int32) -> Bool)? = nil,
         processStartedAt: ((Int32) -> Date?)? = nil
     ) {
-        let resolveProcessStart = processStartedAt ?? { pid in
-            AgentProcessIdentity.startedAt(for: pid)
-        }
+        let processAlive = processAlive ?? AgentProcessIdentity.isAlive
+        let processStartedAt = processStartedAt ?? AgentProcessIdentity.startedAt(for:)
         var changed = false
         for index in sessions.indices where Self.isExitWatched(sessions[index]) {
             guard let origin = sessions[index].origin,
                   !origin.matchesRunningProcess(
                       processAlive: processAlive,
-                      currentStartedAt: resolveProcessStart
+                      currentStartedAt: processStartedAt
                   )
             else { continue }
-            let parentID = sessions[index].id
-            let completedAt = sessions[index].updatedAt
-            sessions[index].complete(as: .completed, at: completedAt)
-            completeActiveDescendants(of: parentID, as: .completed, at: completedAt)
+            completeWithDescendants(at: index)
             changed = true
         }
         guard changed else { return }
@@ -379,12 +322,7 @@ public final class AgentActivityService {
     public func completeUnknownSessions() {
         var changed = false
         for index in sessions.indices where sessions[index].state == .unknown {
-            let parentID = sessions[index].id
-            let completedAt = sessions[index].updatedAt
-            sessions[index].complete(as: .completed, at: completedAt)
-            // Match ingest and dead-PID reconcile: waiting children under a
-            // terminal parent must not linger as attention pins.
-            completeActiveDescendants(of: parentID, as: .completed, at: completedAt)
+            completeWithDescendants(at: index)
             changed = true
         }
         guard changed else { return }
@@ -405,7 +343,7 @@ public final class AgentActivityService {
             activity: activity,
             at: timestamp
         ) else { return }
-        if state == .completed || state == .failed {
+        if state.isTerminal {
             completeActiveDescendants(of: sessionId, as: state, at: timestamp)
         }
         commitSessionChanges(orderSessions: true, attentionRefresh: .always)
@@ -451,6 +389,15 @@ public final class AgentActivityService {
         )
     }
 
+    /// Completes the session at `index` as of its last update, plus its active
+    /// descendants, so waiting children never linger as attention pins under a
+    /// finished parent.
+    private func completeWithDescendants(at index: Int) {
+        let session = sessions[index]
+        sessions[index].complete(as: .completed, at: session.updatedAt)
+        completeActiveDescendants(of: session.id, as: .completed, at: session.updatedAt)
+    }
+
     @discardableResult
     private func completeActiveDescendants(
         of parentID: String,
@@ -476,7 +423,7 @@ public final class AgentActivityService {
               let parentIndex = sessionsByID[parentID]
         else { return false }
         let parent = sessions[parentIndex]
-        guard parent.state == .completed || parent.state == .failed else { return false }
+        guard parent.state.isTerminal else { return false }
         sessions[sessionIndex].complete(as: parent.state, at: max(parent.updatedAt, timestamp))
         return true
     }
