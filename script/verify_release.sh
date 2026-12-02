@@ -117,12 +117,15 @@ fi
 codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
 
 SIGNING_DETAILS="$(codesign --display --verbose=2 "$APP_BUNDLE" 2>&1)"
+# Ad-hoc and self-signed previews have no Team ID; Developer ID builds do.
+IS_PREVIEW_SIGNATURE=false
+[[ "$SIGNING_DETAILS" == *"TeamIdentifier=not set"* ]] && IS_PREVIEW_SIGNATURE=true
 EXPECTED_MANUAL_UPDATES=false
 EXPECTED_AUTOMATIC_CHECKS=true
-if [[ "$PREVIEW_UPDATES" == true && "$SIGNING_DETAILS" != *"Signature=adhoc"* ]]; then
-  echo "preview update packages must be ad-hoc signed" >&2
+if [[ "$PREVIEW_UPDATES" == true && "$IS_PREVIEW_SIGNATURE" != true ]]; then
+  echo "preview update packages must not carry a Developer ID signature" >&2
   exit 1
-elif [[ "$PREVIEW_UPDATES" != true && "$SIGNING_DETAILS" == *"Signature=adhoc"* ]]; then
+elif [[ "$PREVIEW_UPDATES" != true && "$IS_PREVIEW_SIGNATURE" == true ]]; then
   EXPECTED_MANUAL_UPDATES=true
   EXPECTED_AUTOMATIC_CHECKS=false
 fi

@@ -6,6 +6,13 @@ use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Unsigned previews can be signed with a fixed self-signed certificate, so
+  macOS keeps privacy permissions across in-app updates.
+- The nightly workflow removes the stale `nightly` release that only offered
+  legacy ZIP builds while previews publish to `nightly-preview`.
+
 ## [0.3.2] - 2026-11-25
 
 ### Added

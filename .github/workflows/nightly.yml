@@ -90,35 +90,30 @@ jobs:
         env:
           CERTIFICATE_BASE64: ${{ secrets.MACOS_CERTIFICATE }}
           CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: ./script/import_signing_certificate.sh "$RUNNER_TEMP/agent-notch-signing.keychain-db"
+
+      - name: Import preview signing certificate
+        id: preview_signing
+        if: steps.check_commits.outputs.skip != 'true' && steps.check_signing.outputs.release_tag == 'nightly-preview'
+        env:
+          CERTIFICATE_BASE64: ${{ secrets.PREVIEW_SIGNING_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.PREVIEW_SIGNING_CERTIFICATE_PASSWORD }}
         run: |
           set -euo pipefail
-          CERTIFICATE_PATH="$RUNNER_TEMP/developer-id.p12"
-          KEYCHAIN_PATH="$RUNNER_TEMP/agent-notch-signing.keychain-db"
-          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
-
-          printf '%s' "$CERTIFICATE_BASE64" | /usr/bin/base64 -D > "$CERTIFICATE_PATH"
-          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
-          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-          security import "$CERTIFICATE_PATH" \
-            -P "$CERTIFICATE_PASSWORD" \
-            -A \
-            -t cert \
-            -f pkcs12 \
-            -k "$KEYCHAIN_PATH"
-          security set-key-partition-list \
-            -S apple-tool:,apple:,codesign: \
-            -s \
-            -k "$KEYCHAIN_PASSWORD" \
-            "$KEYCHAIN_PATH"
-          security list-keychains -d user -s "$KEYCHAIN_PATH"
-          rm -f "$CERTIFICATE_PATH"
+          # Without the certificate, previews fall back to ad-hoc signatures.
+          if [[ -z "$CERTIFICATE_BASE64" ]]; then
+            echo "No preview signing certificate configured; using ad-hoc signing."
+            exit 0
+          fi
+          IDENTITY="$(./script/import_signing_certificate.sh "$RUNNER_TEMP/agent-notch-signing.keychain-db")"
+          echo "identity=$IDENTITY" >> "$GITHUB_OUTPUT"
 
       - name: Package release
         if: steps.check_commits.outputs.skip != 'true'
         env:
           RELEASE_TAG: ${{ steps.check_signing.outputs.release_tag }}
           SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          PREVIEW_SIGNING_IDENTITY: ${{ steps.preview_signing.outputs.identity }}
           API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
           API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
@@ -141,11 +136,16 @@ jobs:
               --api-key-id "$API_KEY_ID" \
               --api-issuer-id "$API_ISSUER_ID"
             rm -f "$API_KEY_PATH"
-          elif [[ -n "$SPARKLE_PREVIEW_ED_PUBLIC_KEY" || -n "$SPARKLE_PREVIEW_ED_PRIVATE_KEY" ]]; then
-            : "${SPARKLE_PREVIEW_ED_PRIVATE_KEY:?missing preview update signing key}"
-            ./script/package_release.sh --adhoc --preview-updates
           else
-            ./script/package_release.sh --adhoc
+            PREVIEW_ARGS=(--adhoc)
+            if [[ -n "$PREVIEW_SIGNING_IDENTITY" ]]; then
+              PREVIEW_ARGS=(--self-signed "$PREVIEW_SIGNING_IDENTITY")
+            fi
+            if [[ -n "$SPARKLE_PREVIEW_ED_PUBLIC_KEY" || -n "$SPARKLE_PREVIEW_ED_PRIVATE_KEY" ]]; then
+              : "${SPARKLE_PREVIEW_ED_PRIVATE_KEY:?missing preview update signing key}"
+              PREVIEW_ARGS+=(--preview-updates)
+            fi
+            ./script/package_release.sh "${PREVIEW_ARGS[@]}"
           fi
           cp "dist/Agent-Notch-$VERSION-macOS-arm64.dmg" "dist/Agent-Notch-Nightly-macOS-arm64.dmg"
           (cd dist && shasum -a 256 "Agent-Notch-Nightly-macOS-arm64.dmg" > "Agent-Notch-Nightly-macOS-arm64.dmg.sha256")
@@ -191,7 +191,7 @@ jobs:
           else
             cat >> "$NOTES_FILE" <<'EOF'
           > [!WARNING]
-          > This nightly build is ad-hoc signed and has not been notarized by Apple. macOS Gatekeeper may block or warn about it. Verify the published SHA-256 checksum before opening the app.
+          > This nightly build is not signed with an Apple Developer ID and has not been notarized by Apple. macOS Gatekeeper may block or warn about it. Verify the published SHA-256 checksum before opening the app.
 
           Download `Agent-Notch-Nightly-macOS-arm64.dmg` and its matching `.sha256` file into the same folder. Run `shasum -a 256 -c Agent-Notch-Nightly-macOS-arm64.dmg.sha256` there and continue only if it reports `OK`. Open the DMG and drag `Agent Notch.app` onto the Applications shortcut.
 
@@ -247,6 +247,21 @@ jobs:
                 ;;
             esac
           done <<< "$ASSETS"
+
+          # Previews supersede the signed `nightly` release. Remove it only while
+          # it is a published prerelease holding nothing but legacy ZIP builds.
+          if [[ "$RELEASE_TAG" == "nightly-preview" ]] && \
+             LEGACY="$(gh release view nightly --repo "$GITHUB_REPOSITORY" \
+               --json isDraft,isPrerelease,assets \
+               --jq 'select(.isDraft | not) | select(.isPrerelease)
+                 | select(.assets | length > 0)
+                 | select(any(.assets[]; .name | test("^Agent-Notch-.*-macOS-arm64\\.zip$")))
+                 | select(all(.assets[]; .name | test("^Agent-Notch-.*-macOS-arm64\\.zip(\\.sha256)?$")))
+                 | "legacy"' 2>/dev/null)" && \
+             [[ "$LEGACY" == "legacy" ]]; then
+            echo "Removing the legacy ZIP-only nightly release"
+            gh release delete nightly --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
+          fi
 
           git tag -f "${RELEASE_TAG}-published" "$GITHUB_SHA"
           git push -f origin "refs/tags/${RELEASE_TAG}-published"

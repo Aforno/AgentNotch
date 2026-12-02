@@ -3,8 +3,8 @@
 Production releases are Apple Silicon disk images with an Applications shortcut
 for drag-to-install. The app and DMG are signed with a Developer ID Application
 certificate. Apple notarizes the DMG, which carries the stapled ticket and ships
-with a SHA-256 checksum. Unsigned prereleases contain ad-hoc signed apps and
-are labeled as previews. Never present them as notarized builds.
+with a SHA-256 checksum. Unsigned prereleases contain ad-hoc or self-signed
+apps and are labeled as previews. Never present them as notarized builds.
 
 ## Prepare the release
 
@@ -118,7 +118,8 @@ git tag -a "v$(cat VERSION)" -m "Agent Notch $(cat VERSION)"
 git push origin "v$(cat VERSION)"
 ```
 
-The workflow ad-hoc signs the app, marks the GitHub release as a prerelease,
+The workflow signs the app with the preview certificate (or ad-hoc without
+one), marks the GitHub release as a prerelease,
 and puts a notarization and Gatekeeper warning at the top of its notes.
 With preview update keys configured, tagged previews subscribe to the rolling
 Nightly Preview feed. Otherwise the build uses manual updates. Tagged
@@ -154,6 +155,25 @@ To test the path, install one Nightly Preview, publish a higher build number
 with the same key, then check, install, and confirm the app relaunches from
 Applications. First installation remains subject to Gatekeeper.
 
+### Keep preview signatures stable
+
+Ad-hoc signatures change with every build, so macOS treats each update as a
+new app and drops privacy grants such as Automation (Apple Events). Sign
+previews with a fixed self-signed certificate instead. Its designated
+requirement pins the certificate, not the build, so grants survive updates.
+Gatekeeper still treats the app as unnotarized on first install.
+
+```sh
+./script/create_preview_certificate.sh ~/agentnotch-preview-cert
+```
+
+Follow its output to set the `PREVIEW_SIGNING_CERTIFICATE` and
+`PREVIEW_SIGNING_CERTIFICATE_PASSWORD` Actions secrets, then keep the folder
+somewhere private. Nightly and unsigned-prerelease builds use the certificate
+when the secrets exist and fall back to ad-hoc signing otherwise. Locally, sign
+with `./script/package_release.sh --self-signed IDENTITY`. Replacing the
+certificate resets privacy grants once, like the first switch from ad-hoc.
+
 ## Nightly builds
 
 Automated nightly builds run via `.github/workflows/nightly.yml`:
@@ -171,13 +191,16 @@ Automated nightly builds run via `.github/workflows/nightly.yml`:
   rolling `nightly` or `nightly-preview` prerelease. The DMG and checksum are also kept in the
   Actions artifact for 7 days. Obsolete versioned release assets are removed.
 - Signs and notarizes if Developer ID credentials are configured in repository
-  secrets; falls back to an ad-hoc signed preview if secrets are unavailable or
+  secrets; falls back to an unnotarized preview if secrets are unavailable or
   if opted out via `NIGHTLY_RELEASE_MODE=unsigned` or
   `RELEASE_MODE=unsigned-prerelease`.
 - Signed nightlies also publish a Sparkle `appcast.xml` to the `nightly`
   release when `SPARKLE_ED_PRIVATE_KEY` is set. Apps on the Nightly update
   channel (Settings → General) read
   `https://github.com/Aforno/AgentNotch/releases/download/nightly/appcast.xml`.
-- Ad-hoc nightlies publish to `nightly-preview`. With the preview key pair,
-  they publish an appcast whose archives carry Ed25519 signatures.
+- Preview nightlies publish to `nightly-preview`, signed with the preview
+  certificate when configured. With the preview key pair, they publish an
+  appcast whose archives carry Ed25519 signatures.
+- Preview runs delete the signed `nightly` release while it is a published
+  prerelease that only holds legacy ZIP builds, so it stops offering them.
 - Does not modify `Casks/agent-notch.rb`.

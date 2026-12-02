@@ -67,35 +67,30 @@ jobs:
         env:
           CERTIFICATE_BASE64: ${{ secrets.MACOS_CERTIFICATE }}
           CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: ./script/import_signing_certificate.sh "$RUNNER_TEMP/agent-notch-signing.keychain-db"
+
+      - name: Import preview signing certificate
+        id: preview_signing
+        if: vars.RELEASE_MODE == 'unsigned-prerelease'
+        env:
+          CERTIFICATE_BASE64: ${{ secrets.PREVIEW_SIGNING_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.PREVIEW_SIGNING_CERTIFICATE_PASSWORD }}
         run: |
           set -euo pipefail
-          CERTIFICATE_PATH="$RUNNER_TEMP/developer-id.p12"
-          KEYCHAIN_PATH="$RUNNER_TEMP/agent-notch-signing.keychain-db"
-          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
-
-          printf '%s' "$CERTIFICATE_BASE64" | /usr/bin/base64 -D > "$CERTIFICATE_PATH"
-          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
-          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-          security import "$CERTIFICATE_PATH" \
-            -P "$CERTIFICATE_PASSWORD" \
-            -A \
-            -t cert \
-            -f pkcs12 \
-            -k "$KEYCHAIN_PATH"
-          security set-key-partition-list \
-            -S apple-tool:,apple:,codesign: \
-            -s \
-            -k "$KEYCHAIN_PASSWORD" \
-            "$KEYCHAIN_PATH"
-          security list-keychains -d user -s "$KEYCHAIN_PATH"
-          rm -f "$CERTIFICATE_PATH"
+          # Without the certificate, previews fall back to ad-hoc signatures.
+          if [[ -z "$CERTIFICATE_BASE64" ]]; then
+            echo "No preview signing certificate configured; using ad-hoc signing."
+            exit 0
+          fi
+          IDENTITY="$(./script/import_signing_certificate.sh "$RUNNER_TEMP/agent-notch-signing.keychain-db")"
+          echo "identity=$IDENTITY" >> "$GITHUB_OUTPUT"
 
       - name: Package, notarize, and staple
         id: package
         env:
           RELEASE_MODE: ${{ vars.RELEASE_MODE }}
           SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          PREVIEW_SIGNING_IDENTITY: ${{ steps.preview_signing.outputs.identity }}
           API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
           API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
@@ -107,13 +102,16 @@ jobs:
           # Use the same time-based build number as nightly releases.
           export AGENT_NOTCH_BUILD_NUMBER="$(date -u +%s)"
           if [[ "$RELEASE_MODE" == "unsigned-prerelease" ]]; then
+            PREVIEW_ARGS=(--adhoc)
+            if [[ -n "$PREVIEW_SIGNING_IDENTITY" ]]; then
+              PREVIEW_ARGS=(--self-signed "$PREVIEW_SIGNING_IDENTITY")
+            fi
             if [[ -n "$SPARKLE_PREVIEW_ED_PUBLIC_KEY" || -n "$SPARKLE_PREVIEW_ED_PRIVATE_KEY" ]]; then
               : "${SPARKLE_PREVIEW_ED_PRIVATE_KEY:?missing preview update signing key}"
-              ./script/package_release.sh --adhoc --preview-updates
+              PREVIEW_ARGS+=(--preview-updates)
               echo "preview_updates=true" >> "$GITHUB_OUTPUT"
-            else
-              ./script/package_release.sh --adhoc
             fi
+            ./script/package_release.sh "${PREVIEW_ARGS[@]}"
             exit 0
           fi
           API_KEY_PATH="$RUNNER_TEMP/AuthKey_${API_KEY_ID}.p8"
@@ -141,7 +139,7 @@ jobs:
             NOTES_FILE="$RUNNER_TEMP/unsigned-prerelease-notes.md"
             cat > "$NOTES_FILE" <<'EOF'
           > [!WARNING]
-          > This preview is ad-hoc signed and has not been notarized by Apple. macOS Gatekeeper may block or warn about it. Verify the published SHA-256 checksum before opening the app.
+          > This preview is not signed with an Apple Developer ID and has not been notarized by Apple. macOS Gatekeeper may block or warn about it. Verify the published SHA-256 checksum before opening the app.
 
           Download the DMG and matching `.sha256` file into the same folder. Run `shasum -a 256 -c Agent-Notch-*-macOS-arm64.dmg.sha256` there and continue only if it reports `OK`. Open the DMG and drag `Agent Notch.app` onto the Applications shortcut.
 
