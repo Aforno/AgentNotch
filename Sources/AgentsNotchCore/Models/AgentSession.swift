@@ -455,17 +455,23 @@ public struct AgentSession: Codable, Identifiable, Hashable, Sendable {
 
     private mutating func applyWorkflowUpdate(_ update: AgentWorkflowUpdate?, at timestamp: Date) {
         guard let update else { return }
-        if let existing = workflows.first(where: { $0.id == update.id }), timestamp < existing.updatedAt {
-            return
-        }
-        upsertWorkflow(update, at: timestamp)
+        upsertWorkflow(update, at: timestamp, ignoringOlder: true)
     }
 
-    /// Merges `update` into its workflow (or starts one), keeping the newest
-    /// `historyLimit` runs. Returns whether anything changed.
+    /// Merges `update` into its workflow in place (or starts one), then keeps
+    /// the newest `historyLimit` runs. `ignoringOlder` drops an update older
+    /// than the stored run. Returns whether the workflow changed.
     @discardableResult
-    private mutating func upsertWorkflow(_ update: AgentWorkflowUpdate, at timestamp: Date) -> Bool {
-        let existing = workflows.first { $0.id == update.id }
+    private mutating func upsertWorkflow(
+        _ update: AgentWorkflowUpdate,
+        at timestamp: Date,
+        ignoringOlder: Bool = false
+    ) -> Bool {
+        let index = workflows.firstIndex { $0.id == update.id }
+        let existing = index.map { workflows[$0] }
+        if ignoringOlder, let existing, timestamp < existing.updatedAt {
+            return false
+        }
         let merged = AgentWorkflow(
             id: update.id,
             title: update.title?.nonEmpty ?? existing?.title ?? "Workflow",
@@ -473,12 +479,15 @@ public struct AgentSession: Codable, Identifiable, Hashable, Sendable {
             steps: update.steps ?? existing?.steps ?? [],
             updatedAt: timestamp
         )
-        guard merged != existing else { return false }
-        workflows.removeAll { $0.id == update.id }
-        workflows.append(merged)
+        if let index {
+            workflows[index] = merged
+        } else {
+            workflows.append(merged)
+        }
+        // Always re-sort: a legacy recency repair may have moved timestamps.
         workflows.sort { $0.updatedAt > $1.updatedAt }
         workflows = Array(workflows.prefix(Self.historyLimit))
-        return true
+        return merged != existing
     }
 
     private mutating func reconcilePlanWithTerminalState(at timestamp: Date) {

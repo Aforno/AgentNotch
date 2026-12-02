@@ -69,7 +69,9 @@ public struct AgentHookPayload: Decodable, Sendable {
         // A present empty cwd (Cursor sends "") must not block the workspace fallbacks.
         cwd = values.first(String.self, "cwd")?.nonEmpty
             ?? workspaceRoot?.nonEmpty
-            ?? values.first([String].self, "workspace_roots", "workspacePaths")?.lazy.compactMap(\.nonEmpty).first
+            ?? ["workspace_roots", "workspacePaths"].lazy
+            .compactMap { values.first([String].self, $0)?.lazy.compactMap(\.nonEmpty).first }
+            .first
             ?? ""
         // Antigravity omits hookEventName; the relay fills it from --event.
         hookEventName = values.first(String.self, "hookEventName", "hook_event_name") ?? ""

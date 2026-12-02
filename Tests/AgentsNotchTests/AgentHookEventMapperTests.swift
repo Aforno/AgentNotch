@@ -10,6 +10,14 @@ final class AgentHookEventMapperTests: XCTestCase {
         }
     }
 
+    func testEmptyWorkspaceRootsFallThroughToWorkspacePaths() throws {
+        let payload = try decode("""
+        {"session_id": "s", "cwd": "", "workspace_roots": [""], "workspacePaths": ["/repo"]}
+        """)
+
+        XCTAssertEqual(payload.cwd, "/repo")
+    }
+
     func testProviderTimestampIsPreservedInsteadOfUsingReceiptOrder() throws {
         let payload = try decode("""
         {

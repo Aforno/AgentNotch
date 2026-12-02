@@ -279,6 +279,31 @@ final class AgentActivityServiceTests: XCTestCase {
     }
 
     @MainActor
+    func testWorkflowUpdateKeepsItsPositionAmongEqualTimestamps() {
+        let service = AgentActivityService()
+        let base = Date(timeIntervalSince1970: 100)
+        for id in ["b", "a"] {
+            service.ingest(AgentEvent(
+                type: .activity,
+                sessionId: "flows",
+                provider: .codex,
+                timestamp: base,
+                workflowUpdate: AgentWorkflowUpdate(id: id, status: .running)
+            ))
+        }
+        let order = service.sessions[0].workflows.map(\.id)
+        service.ingest(AgentEvent(
+            type: .activity,
+            sessionId: "flows",
+            provider: .codex,
+            timestamp: base,
+            workflowUpdate: AgentWorkflowUpdate(id: order[0], status: .completed)
+        ))
+
+        XCTAssertEqual(service.sessions[0].workflows.map(\.id), order)
+    }
+
+    @MainActor
     func testSuccessfulCompletionFinalizesUnfinishedPlanSteps() {
         let service = AgentActivityService()
         let base = Date(timeIntervalSince1970: 100)

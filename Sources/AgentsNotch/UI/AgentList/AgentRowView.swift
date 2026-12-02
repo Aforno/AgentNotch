@@ -21,10 +21,7 @@ struct AgentRowView: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: DynamicIslandSpacing.related) {
                     if session.isSubagent {
-                        NotchChip(text: subagentLabel)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .frame(maxWidth: 132, alignment: .leading)
+                        rowChip(subagentLabel)
                     }
 
                     if !taskTitle.isEmpty {
@@ -38,10 +35,7 @@ struct AgentRowView: View {
                     // in similar repos, so it holds its width and lets the task
                     // title truncate instead.
                     if let projectChip {
-                        NotchChip(text: projectChip)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .frame(maxWidth: 132, alignment: .leading)
+                        rowChip(projectChip)
                             .layoutPriority(1)
                     }
                 }
@@ -67,6 +61,14 @@ struct AgentRowView: View {
 
     private var headline: String {
         AgentRowPresentation.headline(for: session, privacyModeEnabled: privacyModeEnabled)
+    }
+
+    /// Role and project chips share one width cap so neither crowds the title.
+    private func rowChip(_ text: String) -> some View {
+        NotchChip(text: text)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .frame(maxWidth: 132, alignment: .leading)
     }
 
     private var taskTitle: String {
