@@ -7,6 +7,7 @@ DIST_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/Agent Notch.app"
 DMG_NAME="Agent-Notch-$VERSION-macOS-arm64.dmg"
 SIGN_IDENTITY=""
+SELF_SIGNED_IDENTITY=""
 USE_ADHOC=false
 PREVIEW_UPDATES=false
 NOTARIZE=false
@@ -17,7 +18,8 @@ API_ISSUER_ID=""
 
 usage() {
   cat >&2 <<'USAGE'
-usage: package_release.sh (--identity IDENTITY | --adhoc) [--notarize]
+usage: package_release.sh (--identity IDENTITY | --self-signed IDENTITY | --adhoc)
+                          [--notarize]
                           [--preview-updates]
                           [--keychain-profile PROFILE]
                           [--api-key-path PATH --api-key-id ID --api-issuer-id ID]
@@ -29,6 +31,11 @@ while [[ $# -gt 0 ]]; do
     --identity)
       [[ $# -ge 2 ]] || { usage; exit 2; }
       SIGN_IDENTITY="$2"
+      shift 2
+      ;;
+    --self-signed)
+      [[ $# -ge 2 ]] || { usage; exit 2; }
+      SELF_SIGNED_IDENTITY="$2"
       shift 2
       ;;
     --adhoc)
@@ -70,26 +77,34 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ -n "$SIGN_IDENTITY" && "$USE_ADHOC" == true ]]; then
-  echo "choose either --identity or --adhoc" >&2
+SIGNING_MODES=0
+[[ -n "$SIGN_IDENTITY" ]] && SIGNING_MODES=$((SIGNING_MODES + 1))
+[[ -n "$SELF_SIGNED_IDENTITY" ]] && SIGNING_MODES=$((SIGNING_MODES + 1))
+[[ "$USE_ADHOC" == true ]] && SIGNING_MODES=$((SIGNING_MODES + 1))
+if [[ "$SIGNING_MODES" -ne 1 ]]; then
+  echo "release packaging requires exactly one of --identity, --self-signed, or --adhoc" >&2
   exit 2
 fi
-if [[ -z "$SIGN_IDENTITY" && "$USE_ADHOC" != true ]]; then
-  echo "release packaging requires --identity or an explicit --adhoc" >&2
+if [[ "$SIGN_IDENTITY" == "-" || "$SELF_SIGNED_IDENTITY" == "-" ]]; then
+  echo "use --adhoc for ad-hoc signing" >&2
   exit 2
 fi
+# Previews (ad-hoc or self-signed) have no Developer ID and are never notarized.
+STAGE_SIGN_ARGS=(--sign "$SIGN_IDENTITY")
 if [[ "$USE_ADHOC" == true ]]; then
-  SIGN_IDENTITY="-"
+  STAGE_SIGN_ARGS=(--sign -)
+elif [[ -n "$SELF_SIGNED_IDENTITY" ]]; then
+  STAGE_SIGN_ARGS=(--self-signed "$SELF_SIGNED_IDENTITY")
 fi
 PREVIEW_ARGS=()
 if [[ "$PREVIEW_UPDATES" == true ]]; then
-  if [[ "$USE_ADHOC" != true ]]; then
-    echo "--preview-updates requires --adhoc" >&2
+  if [[ -n "$SIGN_IDENTITY" ]]; then
+    echo "--preview-updates requires --adhoc or --self-signed" >&2
     exit 2
   fi
   PREVIEW_ARGS+=(--preview-updates)
 fi
-if [[ "$NOTARIZE" == true && "$SIGN_IDENTITY" == "-" ]]; then
+if [[ "$NOTARIZE" == true && -z "$SIGN_IDENTITY" ]]; then
   echo "notarization requires a Developer ID Application identity" >&2
   exit 2
 fi
@@ -104,7 +119,7 @@ fi
 "$ROOT_DIR/script/stage_app.sh" \
   --configuration release \
   --arch arm64 \
-  --sign "$SIGN_IDENTITY" ${PREVIEW_ARGS[@]+"${PREVIEW_ARGS[@]}"}
+  "${STAGE_SIGN_ARGS[@]}" ${PREVIEW_ARGS[@]+"${PREVIEW_ARGS[@]}"}
 
 WORK_DIR="$(mktemp -d "$DIST_DIR/.package.XXXXXX")"
 IMAGE_ROOT="$WORK_DIR/image"
@@ -136,7 +151,7 @@ fi
 hdiutil detach "$MOUNT_POINT"
 MOUNTED=false
 
-if [[ "$USE_ADHOC" != true ]]; then
+if [[ -n "$SIGN_IDENTITY" ]]; then
   codesign --sign "$SIGN_IDENTITY" --timestamp "$DMG"
   codesign --verify --verbose=2 "$DMG"
 fi

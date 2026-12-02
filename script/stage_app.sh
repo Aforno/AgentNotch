@@ -9,10 +9,13 @@ MIN_SYSTEM_VERSION="14.0"
 CONFIGURATION="debug"
 BUILD_ARCH=""
 SIGN_IDENTITY="-"
+# Developer ID builds get hardened runtime, timestamps, and the stable feed.
+DEVELOPER_ID=false
 PREVIEW_UPDATES=false
 
 usage() {
-  echo "usage: $0 [--configuration debug|release] [--arch arm64] [--sign IDENTITY] [--preview-updates]" >&2
+  echo "usage: $0 [--configuration debug|release] [--arch arm64]" >&2
+  echo "       [--sign IDENTITY | --self-signed IDENTITY] [--preview-updates]" >&2
 }
 
 while [[ $# -gt 0 ]]; do
@@ -30,6 +33,13 @@ while [[ $# -gt 0 ]]; do
     --sign)
       [[ $# -ge 2 ]] || { usage; exit 2; }
       SIGN_IDENTITY="$2"
+      [[ "$SIGN_IDENTITY" == "-" ]] && DEVELOPER_ID=false || DEVELOPER_ID=true
+      shift 2
+      ;;
+    --self-signed)
+      [[ $# -ge 2 ]] || { usage; exit 2; }
+      SIGN_IDENTITY="$2"
+      DEVELOPER_ID=false
       shift 2
       ;;
     --preview-updates)
@@ -56,13 +66,13 @@ SPARKLE_PUBLIC_KEY_FILE="$ROOT_DIR/Resources/SparklePublicEDKey"
 SPARKLE_FEED_URL="https://github.com/Aforno/AgentNotch/releases/latest/download/appcast.xml"
 SPARKLE_PUBLIC_KEY="$(tr -d '[:space:]' < "$SPARKLE_PUBLIC_KEY_FILE")"
 if [[ "$PREVIEW_UPDATES" == true ]]; then
-  if [[ "$SIGN_IDENTITY" != "-" || "$CONFIGURATION" != release || -z "${SPARKLE_PREVIEW_ED_PUBLIC_KEY:-}" ]]; then
-    echo "--preview-updates requires an ad-hoc release build and SPARKLE_PREVIEW_ED_PUBLIC_KEY" >&2
+  if [[ "$DEVELOPER_ID" == true || "$CONFIGURATION" != release || -z "${SPARKLE_PREVIEW_ED_PUBLIC_KEY:-}" ]]; then
+    echo "--preview-updates requires a non-Developer ID release build and SPARKLE_PREVIEW_ED_PUBLIC_KEY" >&2
     exit 2
   fi
   SPARKLE_FEED_URL="https://github.com/Aforno/AgentNotch/releases/download/nightly-preview/appcast.xml"
   SPARKLE_PUBLIC_KEY="$SPARKLE_PREVIEW_ED_PUBLIC_KEY"
-elif [[ "$SIGN_IDENTITY" == "-" ]]; then
+elif [[ "$DEVELOPER_ID" != true ]]; then
   MANUAL_UPDATES=true
   AUTOMATIC_UPDATE_CHECKS=false
 fi
@@ -200,7 +210,8 @@ cat >"$INFO_PLIST" <<PLIST
 PLIST
 
 sign_arguments=(--force --sign "$SIGN_IDENTITY")
-if [[ "$SIGN_IDENTITY" != "-" ]]; then
+# Hardened runtime library validation needs a Team ID, which previews lack.
+if [[ "$DEVELOPER_ID" == true ]]; then
   sign_arguments+=(--options runtime --timestamp)
 fi
 

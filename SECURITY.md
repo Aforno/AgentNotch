@@ -69,7 +69,8 @@ It modifies only its own entries in supported provider hook configuration.
   hook configuration, executable code, or automatic navigation.
 - Published binaries are release builds with debug-only UI removed and ship
   with checksums. Production releases add hardened runtime, notarization,
-  and stapling. Previews use ad-hoc signing.
+  and stapling. Previews use a self-signed preview certificate or ad-hoc
+  signing.
 - Credentials and signing material must never enter source, artifacts, or logs.
 
 ## Reportable findings and severity context

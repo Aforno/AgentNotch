@@ -26,11 +26,9 @@ shasum -a 256 -c Agent-Notch-Nightly-macOS-arm64.dmg.sha256
 ```
 
 Continue only if it reports `OK`. Open the DMG, drag `Agent Notch.app` onto
-the **Applications** shortcut, and launch it from Applications. For older ZIP
-releases, verify the matching `.zip.sha256` file and unzip before moving the app
-to Applications. Unsigned previews are ad-hoc signed, have no
-Apple Developer ID, and are not notarized by Apple. Check the release notes
-for the signing status of the build you download.
+the **Applications** shortcut, and launch it from Applications. Unsigned
+previews have no Apple Developer ID and are not notarized by Apple. Check the
+release notes for the signing status of the build you download.
 
 If macOS blocks the preview, try opening it once, then go to **System Settings
 → Privacy & Security**, scroll to the blocked-app message, and click **Open
