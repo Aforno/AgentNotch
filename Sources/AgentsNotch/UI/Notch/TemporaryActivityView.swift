@@ -4,34 +4,10 @@ import SwiftUI
 struct TemporaryActivityView: View {
     let session: AgentSession
     let waitingCount: Int
-    @AppStorage(AppPreferences.Key.privacyModeEnabled) private var privacyModeEnabled = false
 
     var body: some View {
         HStack(spacing: DynamicIslandSpacing.related) {
-            StateIndicator(state: session.state, size: 8)
-
-            ProviderIconView(provider: session.provider, size: 14)
-                .foregroundStyle(NotchWindowPalette.primaryText)
-
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: DynamicIslandSpacing.tight) {
-                    Text(session.provider.displayName)
-                        .font(NotchWindowFont.captionEmphasis)
-                        .foregroundStyle(NotchWindowPalette.primaryText)
-                    Text("·")
-                        .font(NotchWindowFont.caption)
-                        .foregroundStyle(NotchWindowPalette.quaternaryText)
-                    Text(projectName)
-                        .font(NotchWindowFont.caption)
-                        .foregroundStyle(NotchWindowPalette.secondaryText)
-                }
-                .lineLimit(1)
-
-                Text(privacyModeEnabled ? session.state.displayName : session.currentActivity)
-                    .font(NotchWindowFont.bodyEmphasis)
-                    .foregroundStyle(NotchWindowPalette.primaryText)
-                    .lineLimit(1)
-            }
+            AttentionSessionLabel(session: session, prominentActivity: true)
 
             Spacer(minLength: 0)
 
@@ -46,6 +22,40 @@ struct TemporaryActivityView: View {
             }
         }
         .padding(.horizontal, DynamicIslandSpacing.outer)
+    }
+}
+
+/// State, provider, project, and current activity for a session asking for
+/// attention. `prominentActivity` makes the activity the headline.
+struct AttentionSessionLabel: View {
+    let session: AgentSession
+    var prominentActivity = false
+    @AppStorage(AppPreferences.Key.privacyModeEnabled) private var privacyModeEnabled = false
+
+    var body: some View {
+        HStack(spacing: DynamicIslandSpacing.related) {
+            StateIndicator(state: session.state, size: 8)
+            ProviderIconView(provider: session.provider, size: 14)
+                .foregroundStyle(NotchWindowPalette.primaryText)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: DynamicIslandSpacing.tight) {
+                    Text(session.provider.displayName)
+                        .font(NotchWindowFont.captionEmphasis)
+                        .foregroundStyle(NotchWindowPalette.primaryText)
+                    Text("·")
+                        .font(NotchWindowFont.caption)
+                        .foregroundStyle(NotchWindowPalette.quaternaryText)
+                    Text(projectName)
+                        .font(NotchWindowFont.caption)
+                        .foregroundStyle(NotchWindowPalette.secondaryText)
+                }
+                .lineLimit(1)
+                Text(privacyModeEnabled ? session.state.displayName : session.currentActivity)
+                    .font(prominentActivity ? NotchWindowFont.bodyEmphasis : NotchWindowFont.caption)
+                    .foregroundStyle(prominentActivity ? NotchWindowPalette.primaryText : NotchWindowPalette.tertiaryText)
+                    .lineLimit(1)
+            }
+        }
     }
 
     /// Privacy mode allows the project, but never the task. Without a project

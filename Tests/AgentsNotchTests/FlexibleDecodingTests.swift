@@ -35,22 +35,6 @@ final class FlexibleDecodingTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(millis.stamped).timeIntervalSince1970, 10_000_000_000.001, accuracy: 0.001)
     }
 
-    func testDecodeEitherPrefersFirstKeyThenAlias() throws {
-        struct Pair: Decodable {
-            let value: String
-            private enum CodingKeys: String, CodingKey { case camel, snake }
-            init(from decoder: Decoder) throws {
-                let values = try decoder.container(keyedBy: CodingKeys.self)
-                value = try values.decodeEither(String.self, forKey: .camel, or: .snake)
-            }
-        }
-
-        let first = try JSONDecoder().decode(Pair.self, from: Data(#"{ "camel": "a", "snake": "b" }"#.utf8))
-        XCTAssertEqual(first.value, "a")
-        let alias = try JSONDecoder().decode(Pair.self, from: Data(#"{ "snake": "b" }"#.utf8))
-        XCTAssertEqual(alias.value, "b")
-    }
-
     private func decode(_ json: String) throws -> Sample {
         try JSONDecoder().decode(Sample.self, from: Data(json.utf8))
     }

@@ -2,6 +2,11 @@ import Foundation
 
 enum AppPreferences {
     enum Key {
+        static let activityDateFilter = "activityDateFilter"
+        static let activityGroupingMode = "activityGroupingMode"
+        static let activityProjectFilter = "activityProjectFilter"
+        static let activityProviderFilter = "activityProviderFilter"
+        static let activityStatusFilter = "activityStatusFilter"
         static let animationsEnabled = "animationsEnabled"
         static let answerFromNotchEnabled = "answerFromNotchEnabled"
         static let attentionNotificationSoundEnabled = "attentionNotificationSoundEnabled"
@@ -46,5 +51,9 @@ enum AppPreferences {
 
     static func registerDefaults() {
         UserDefaults.standard.register(defaults: registeredDefaults)
+        // Older builds offered a 30-day Activity Center filter; it became 7 days.
+        if UserDefaults.standard.string(forKey: Key.activityDateFilter) == "thirtyDays" {
+            UserDefaults.standard.set(ActivityDateFilter.sevenDays.rawValue, forKey: Key.activityDateFilter)
+        }
     }
 }

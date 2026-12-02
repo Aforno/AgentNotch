@@ -48,12 +48,7 @@ struct AgentDetailView: View {
                 .font(NotchWindowFont.subtitle)
                 .foregroundStyle(NotchWindowPalette.primaryText)
             if session.isSubagent {
-                Text(AgentRowPresentation.formattedRole(session.agentRole))
-                    .font(NotchWindowFont.footnoteEmphasis)
-                    .foregroundStyle(NotchWindowPalette.secondaryText)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
-                    .background(NotchWindowPalette.raisedStrong, in: Capsule())
+                NotchChip(text: AgentRowPresentation.formattedRole(session.agentRole))
             }
             Spacer()
             Text(session.state.displayName)

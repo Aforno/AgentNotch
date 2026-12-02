@@ -43,7 +43,7 @@ public struct AgentSession: Codable, Identifiable, Hashable, Sendable {
         state = event.resolvedState
         startedAt = event.timestamp
         updatedAt = event.timestamp
-        completedAt = state == .completed || state == .failed ? event.timestamp : nil
+        completedAt = state.isTerminal ? event.timestamp : nil
         workingDirectory = event.workingDirectory?.nonEmpty
         projectName = initialProjectName
         recentFiles = event.file?.nonEmpty.map { [$0] } ?? []
@@ -79,6 +79,8 @@ public struct AgentSession: Codable, Identifiable, Hashable, Sendable {
     /// timeline renders from this list, so it bounds how far back the timeline
     /// can reach. Keep the decode path capped at the same value.
     public static let recentEventLimit = 50
+    /// How many recent files and workflow runs a session keeps.
+    static let historyLimit = 6
 
     @discardableResult
     public mutating func apply(_ event: AgentEvent) -> Bool {
@@ -88,11 +90,7 @@ public struct AgentSession: Codable, Identifiable, Hashable, Sendable {
         }
 
         startedAt = min(startedAt, event.timestamp)
-        let advancesCurrentState = AdvanceDecision(
-            currentState: state,
-            updatedAt: updatedAt,
-            event: event
-        ).advancesCurrentState
+        let advancesCurrentState = advances(to: event)
 
         // A prompt can arrive after its first tool event. It still establishes
         // the turn boundary even when it cannot replace the newer activity.
@@ -116,102 +114,38 @@ public struct AgentSession: Codable, Identifiable, Hashable, Sendable {
         return advancesCurrentState
     }
 
-    /// Named session-time policy. The hold reasons are independently discovered
-    /// bugs; keep them together and do not change behavior without the reducer
-    /// tests that lock each case.
-    private enum AdvanceDecision {
-        case advance
-        case hold(HoldReason)
-
-        enum HoldReason {
-            case staleTimestamp
-            case terminalResurrection
-            case sameTimeAttention
-            case startRegression
-        }
-
-        init(currentState: AgentState, updatedAt: Date, event: AgentEvent) {
-            let isTerminal = currentState == .completed || currentState == .failed
-            let eventIsTerminal = event.resolvedState == .completed || event.resolvedState == .failed
-            if Self.startRegression(currentState: currentState, event: event, eventIsTerminal: eventIsTerminal) {
-                self = .hold(.startRegression)
-                return
-            }
-            if Self.sameTimeAttention(currentState: currentState, updatedAt: updatedAt, event: event, eventIsTerminal: eventIsTerminal) {
-                self = .hold(.sameTimeAttention)
-                return
-            }
-            if Self.terminalResurrection(
-                isTerminal: isTerminal,
-                eventIsTerminal: eventIsTerminal,
-                event: event
-            ) {
-                self = .hold(.terminalResurrection)
-                return
-            }
-            // A registered reply may arrive after a concurrent tool event.
-            // Its unanswered prompt still needs attention on an active session.
-            if event.resolvedState == .waitingForUser, event.pendingReply != nil {
-                self = .advance
-                return
-            }
-            if event.timestamp >= updatedAt || Self.reorderedTerminal(isTerminal: isTerminal, eventIsTerminal: eventIsTerminal) {
-                self = .advance
-                return
-            }
-            self = .hold(.staleTimestamp)
-        }
-
-        var advancesCurrentState: Bool {
-            if case .advance = self { return true }
+    /// Session-time policy: whether `event` may replace the current state.
+    /// Each hold is an independently discovered bug; do not change one without
+    /// the reducer tests that lock it.
+    private func advances(to event: AgentEvent) -> Bool {
+        let eventIsTerminal = event.resolvedState.isTerminal
+        // Delayed SessionStart is often stamped with Date() when the hook omits
+        // a timestamp. Never rewind progressed work to .starting or clear a wait.
+        if event.type == .started, !eventIsTerminal, state.isActive,
+           state != .starting, state != .unknown
+        {
             return false
         }
-
-        /// Delayed SessionStart is often stamped with Date() when the hook
-        /// omits a timestamp. Do not rewind an already-progressed active
-        /// session back to .starting or clear waiting attention.
-        private static func startRegression(
-            currentState: AgentState,
-            event: AgentEvent,
-            eventIsTerminal: Bool
-        ) -> Bool {
-            event.type == .started
-                && !eventIsTerminal
-                && (currentState == .thinking
-                    || currentState == .running
-                    || currentState == .executingTool
-                    || currentState == .editing
-                    || currentState == .waitingForUser)
+        // A same-instant event must not hide a prompt that is still waiting.
+        if event.timestamp == updatedAt, state == .waitingForUser, !eventIsTerminal,
+           !event.explicitlyResumesSession
+        {
+            return false
         }
-
-        private static func sameTimeAttention(
-            currentState: AgentState,
-            updatedAt: Date,
-            event: AgentEvent,
-            eventIsTerminal: Bool
-        ) -> Bool {
-            event.timestamp == updatedAt
-                && currentState == .waitingForUser
-                && !eventIsTerminal
-                && !event.explicitlyResumesSession
+        // A terminal session may begin another turn, but only an explicit
+        // lifecycle event proves that. Delayed tool, workflow, notification, or
+        // file events are history and must never resurrect a completed row.
+        if state.isTerminal, !eventIsTerminal, !event.explicitlyResumesSession {
+            return false
         }
-
-        /// A terminal session may begin another turn, but only an explicit
-        /// lifecycle event proves that. Delayed tool, workflow, notification,
-        /// or file events are history and must never resurrect a completed row.
-        private static func terminalResurrection(
-            isTerminal: Bool,
-            eventIsTerminal: Bool,
-            event: AgentEvent
-        ) -> Bool {
-            isTerminal && !eventIsTerminal && !event.explicitlyResumesSession
+        // A registered reply may arrive after a concurrent tool event. Its
+        // unanswered prompt still needs attention on an active session.
+        if event.resolvedState == .waitingForUser, event.pendingReply != nil {
+            return true
         }
-
-        /// Concurrent ingest can apply a later-timestamp activity/tool event
-        /// before an earlier completed/failed. Terminal still wins.
-        private static func reorderedTerminal(isTerminal: Bool, eventIsTerminal: Bool) -> Bool {
-            !isTerminal && eventIsTerminal
-        }
+        // Concurrent ingest can apply a later activity before an earlier
+        // completed/failed. Terminal still wins.
+        return event.timestamp >= updatedAt || (!state.isTerminal && eventIsTerminal)
     }
 
     private mutating func applyAdvancingEvent(_ event: AgentEvent) {
@@ -238,14 +172,14 @@ public struct AgentSession: Codable, Identifiable, Hashable, Sendable {
         }
         applicationURL = event.applicationURL ?? applicationURL
         mergeRelationshipContext(from: event)
-        completedAt = state == .completed || state == .failed ? event.timestamp : nil
+        completedAt = state.isTerminal ? event.timestamp : nil
 
         // Only promote files from events that advance session time so
         // reordered stale file events cannot reshuffle recency.
         if let file = event.file?.nonEmpty {
             recentFiles.removeAll { $0 == file }
             recentFiles.insert(file, at: 0)
-            recentFiles = Array(recentFiles.prefix(6))
+            recentFiles = Array(recentFiles.prefix(Self.historyLimit))
         }
 
         // Plan/workflow follow the same session-time gate as state/files so a
@@ -286,7 +220,7 @@ public struct AgentSession: Codable, Identifiable, Hashable, Sendable {
             if let pending = event.pendingReply {
                 mergePendingReply(pending)
             }
-        } else if event.resolvedState == .completed || event.resolvedState == .failed {
+        } else if event.resolvedState.isTerminal {
             pendingReplies.removeAll()
             pendingReply = nil
         }
@@ -379,7 +313,7 @@ public struct AgentSession: Codable, Identifiable, Hashable, Sendable {
         // report has already settled this turn, never let the delayed ping
         // replace a success/failure outcome with a synthetic completion.
         if event.isGrokIdlePrompt {
-            return state == .completed || state == .failed
+            return state.isTerminal
         }
 
         guard event.isGrokTurnEnd,
@@ -403,7 +337,7 @@ public struct AgentSession: Codable, Identifiable, Hashable, Sendable {
 
     /// Reordered completion still wins within a turn, but never across a newer prompt.
     private func isTerminalBeforeCurrentTurn(_ event: AgentEvent) -> Bool {
-        guard event.resolvedState == .completed || event.resolvedState == .failed,
+        guard event.resolvedState.isTerminal,
               let latestTurnStartedAt
         else { return false }
         return event.timestamp < latestTurnStartedAt
@@ -416,7 +350,7 @@ public struct AgentSession: Codable, Identifiable, Hashable, Sendable {
     }
 
     public mutating func complete(as terminalState: AgentState, at timestamp: Date) {
-        guard terminalState == .completed || terminalState == .failed, isActive else { return }
+        guard terminalState.isTerminal, isActive else { return }
         state = terminalState
         completedAt = timestamp
         updatedAt = max(updatedAt, timestamp)
@@ -444,7 +378,7 @@ public struct AgentSession: Codable, Identifiable, Hashable, Sendable {
         at timestamp: Date
     ) -> Bool {
         guard state == .unknown else { return false }
-        if restoredState == .completed || restoredState == .failed {
+        if restoredState.isTerminal {
             complete(as: restoredState, at: timestamp)
             return true
         }
@@ -473,33 +407,9 @@ public struct AgentSession: Codable, Identifiable, Hashable, Sendable {
             changed = true
         }
 
-        if let index = workflows.firstIndex(where: { $0.id == update.id }) {
-            let title = update.title?.nonEmpty ?? workflows[index].title
-            let status = update.status ?? workflows[index].status
-            let steps = update.steps ?? workflows[index].steps
-            if workflows[index].title != title
-                || workflows[index].status != status
-                || workflows[index].steps != steps
-                || workflows[index].updatedAt != event.timestamp
-            {
-                workflows[index].title = title
-                workflows[index].status = status
-                workflows[index].steps = steps
-                workflows[index].updatedAt = event.timestamp
-                changed = true
-            }
-        } else {
-            workflows.append(AgentWorkflow(
-                id: update.id,
-                title: update.title?.nonEmpty ?? "Workflow",
-                status: update.status ?? .running,
-                steps: update.steps ?? [],
-                updatedAt: event.timestamp
-            ))
+        if upsertWorkflow(update, at: event.timestamp) {
             changed = true
         }
-        workflows.sort { $0.updatedAt > $1.updatedAt }
-        workflows = Array(workflows.prefix(6))
         return changed
     }
 
@@ -527,9 +437,9 @@ public struct AgentSession: Codable, Identifiable, Hashable, Sendable {
         let repairedUpdatedAt = max(max(startedAt, authoritativeTimestamp), latestRemainingEvent)
         updatedAt = repairedUpdatedAt
 
-        if state == .completed || state == .failed {
+        if state.isTerminal {
             let latestTerminalEvent = recentEvents
-                .filter { $0.resolvedState == .completed || $0.resolvedState == .failed }
+                .filter { $0.resolvedState.isTerminal }
                 .map(\.timestamp)
                 .max() ?? .distantPast
             completedAt = max(max(startedAt, authoritativeTimestamp), latestTerminalEvent)
@@ -545,23 +455,39 @@ public struct AgentSession: Codable, Identifiable, Hashable, Sendable {
 
     private mutating func applyWorkflowUpdate(_ update: AgentWorkflowUpdate?, at timestamp: Date) {
         guard let update else { return }
-        if let index = workflows.firstIndex(where: { $0.id == update.id }) {
-            guard timestamp >= workflows[index].updatedAt else { return }
-            workflows[index].title = update.title?.nonEmpty ?? workflows[index].title
-            workflows[index].status = update.status ?? workflows[index].status
-            workflows[index].steps = update.steps ?? workflows[index].steps
-            workflows[index].updatedAt = timestamp
-        } else {
-            workflows.append(AgentWorkflow(
-                id: update.id,
-                title: update.title?.nonEmpty ?? "Workflow",
-                status: update.status ?? .running,
-                steps: update.steps ?? [],
-                updatedAt: timestamp
-            ))
+        upsertWorkflow(update, at: timestamp, ignoringOlder: true)
+    }
+
+    /// Merges `update` into its workflow in place (or starts one), then keeps
+    /// the newest `historyLimit` runs. `ignoringOlder` drops an update older
+    /// than the stored run. Returns whether the workflow changed.
+    @discardableResult
+    private mutating func upsertWorkflow(
+        _ update: AgentWorkflowUpdate,
+        at timestamp: Date,
+        ignoringOlder: Bool = false
+    ) -> Bool {
+        let index = workflows.firstIndex { $0.id == update.id }
+        let existing = index.map { workflows[$0] }
+        if ignoringOlder, let existing, timestamp < existing.updatedAt {
+            return false
         }
+        let merged = AgentWorkflow(
+            id: update.id,
+            title: update.title?.nonEmpty ?? existing?.title ?? "Workflow",
+            status: update.status ?? existing?.status ?? .running,
+            steps: update.steps ?? existing?.steps ?? [],
+            updatedAt: timestamp
+        )
+        if let index {
+            workflows[index] = merged
+        } else {
+            workflows.append(merged)
+        }
+        // Always re-sort: a legacy recency repair may have moved timestamps.
         workflows.sort { $0.updatedAt > $1.updatedAt }
-        workflows = Array(workflows.prefix(6))
+        workflows = Array(workflows.prefix(Self.historyLimit))
+        return merged != existing
     }
 
     private mutating func reconcilePlanWithTerminalState(at timestamp: Date) {
@@ -593,7 +519,7 @@ public struct AgentSession: Codable, Identifiable, Hashable, Sendable {
         workingDirectory = try values.decodeIfPresent(String.self, forKey: .workingDirectory)
         projectName = try values.decodeIfPresent(String.self, forKey: .projectName)?.nonEmpty
             ?? Self.projectName(from: workingDirectory)
-        recentFiles = Array(try values.decode([String].self, forKey: .recentFiles).prefix(6))
+        recentFiles = Array(try values.decode([String].self, forKey: .recentFiles).prefix(Self.historyLimit))
         recentEvents = Array(
             try values.decode([AgentEvent].self, forKey: .recentEvents)
                 .sorted { $0.timestamp > $1.timestamp }
@@ -609,7 +535,7 @@ public struct AgentSession: Codable, Identifiable, Hashable, Sendable {
         workflows = Array(
             (try values.decodeIfPresent([AgentWorkflow].self, forKey: .workflows) ?? [])
                 .sorted { $0.updatedAt > $1.updatedAt }
-                .prefix(6)
+                .prefix(Self.historyLimit)
         )
         pendingReply = try values.decodeIfPresent(AgentPendingReply.self, forKey: .pendingReply)
         pendingReplies = try values.decodeIfPresent([AgentPendingReply].self, forKey: .pendingReplies)

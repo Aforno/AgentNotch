@@ -104,19 +104,12 @@ private struct TurnContextPayload: Decodable {
     let camelTurnId: String?
     let approvalsReviewer: String?
 
-    private enum CodingKeys: String, CodingKey {
-        case turnId
-        case turn_id
-        case approvalsReviewer
-        case approvals_reviewer
-    }
-
     init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        snakeTurnId = container.lossyString(forKeys: .turn_id)
-        camelTurnId = container.lossyString(forKeys: .turnId)
+        let container = try decoder.container(keyedBy: AnyCodingKey.self)
+        snakeTurnId = container.first(String.self, "turn_id")
+        camelTurnId = container.first(String.self, "turnId")
         // Prefer the historical snake_case spelling when both aliases exist.
-        approvalsReviewer = container.lossyString(forKeys: .approvals_reviewer, .approvalsReviewer)
+        approvalsReviewer = container.first(String.self, "approvals_reviewer", "approvalsReviewer")
     }
 
     func matches(turnId: String) -> Bool {

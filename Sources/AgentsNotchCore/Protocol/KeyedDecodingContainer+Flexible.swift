@@ -1,37 +1,29 @@
 import Foundation
 
-extension KeyedDecodingContainer {
-    /// Returns the first string value, skipping missing, null, and non-string fields.
-    func lossyString(forKeys keys: Key...) -> String? {
+/// A coding key for any field name, for payloads whose fields have per-vendor aliases.
+struct AnyCodingKey: CodingKey {
+    let stringValue: String
+    var intValue: Int? { nil }
+
+    init(_ stringValue: String) { self.stringValue = stringValue }
+    init?(stringValue: String) { self.init(stringValue) }
+    init?(intValue: Int) { nil }
+}
+
+extension KeyedDecodingContainer where Key == AnyCodingKey {
+    /// The first of `keys` holding a `T`. Missing, null, and mistyped fields are
+    /// skipped, so a bad alias never hides a good one.
+    func first<T: Decodable>(_ type: T.Type, _ keys: String...) -> T? {
         for key in keys {
-            if let value = try? decodeIfPresent(String.self, forKey: key) {
+            if let value = try? decodeIfPresent(type, forKey: AnyCodingKey(key)) {
                 return value
             }
         }
         return nil
     }
+}
 
-    func decodeEither<T: Decodable>(
-        _ type: T.Type,
-        forKey first: Key,
-        or second: Key
-    ) throws -> T {
-        // contains() is true for JSON null. decode() then throws valueNotFound
-        // and never tries the snake_case alias (e.g. hookEventName:null with
-        // a valid hook_event_name).
-        if let value = try? decodeIfPresent(type, forKey: first) { return value }
-        return try decode(type, forKey: second)
-    }
-
-    func decodeEitherIfPresent<T: Decodable>(
-        _ type: T.Type,
-        forKey first: Key,
-        or second: Key
-    ) throws -> T? {
-        if let value = try? decodeIfPresent(type, forKey: first) { return value }
-        return try decodeIfPresent(type, forKey: second)
-    }
-
+extension KeyedDecodingContainer {
     func decodeFlexibleStringIfPresent(forKey key: Key) -> String? {
         guard contains(key) else { return nil }
         if let value = try? decodeIfPresent(String.self, forKey: key) {

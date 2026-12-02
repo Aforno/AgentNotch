@@ -150,7 +150,7 @@ final class AppRuntimeTests: XCTestCase {
             metadata: ["hookEvent": "PostToolUse", "toolCallId": "other-tool"]
         ))
         let session = try XCTUnwrap(runtime.activity.session(id: "codex:thr-answer"))
-        XCTAssertEqual(runtime.activity.attentionCount, 1)
+        XCTAssertEqual(runtime.activity.notchSnapshot.attentionCount, 1)
         XCTAssertEqual(session.currentActivity, "Needs command approval")
         XCTAssertTrue(runtime.canAnswer(session))
         runtime.answer(session, decision: .allow)

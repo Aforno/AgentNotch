@@ -150,26 +150,7 @@ struct WaitingReplyView: View {
 
     private var header: some View {
         HStack(spacing: DynamicIslandSpacing.related) {
-            StateIndicator(state: session.state, size: 8)
-            ProviderIconView(provider: session.provider, size: 14)
-                .foregroundStyle(NotchWindowPalette.primaryText)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: DynamicIslandSpacing.tight) {
-                    Text(session.provider.displayName)
-                        .font(NotchWindowFont.captionEmphasis)
-                        .foregroundStyle(NotchWindowPalette.primaryText)
-                    Text("·")
-                        .foregroundStyle(NotchWindowPalette.quaternaryText)
-                    Text(projectName)
-                        .font(NotchWindowFont.caption)
-                        .foregroundStyle(NotchWindowPalette.secondaryText)
-                }
-                .lineLimit(1)
-                Text(privacyModeEnabled ? session.state.displayName : session.currentActivity)
-                    .font(NotchWindowFont.caption)
-                    .foregroundStyle(NotchWindowPalette.tertiaryText)
-                    .lineLimit(1)
-            }
+            AttentionSessionLabel(session: session)
             Spacer(minLength: 0)
             if waitingCount > 1 {
                 waitingPager
@@ -240,10 +221,6 @@ struct WaitingReplyView: View {
             )
             .id(pending.replyId)
         }
-    }
-
-    private var projectName: String {
-        session.projectName ?? (privacyModeEnabled ? "Private activity" : session.displayTitle)
     }
 }
 

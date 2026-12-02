@@ -55,7 +55,7 @@ extension AgentActivityServiceTests {
             agentRole: "reviewer"
         ))
 
-        XCTAssertEqual(service.hierarchicalSessions.map(\.id), ["codex:parent", "codex:child", "claude-code:other"])
+        XCTAssertEqual(service.sessionIndex.hierarchicalSessions.map(\.id), ["codex:parent", "codex:child", "claude-code:other"])
         XCTAssertEqual(service.children(of: "codex:parent").map(\.id), ["codex:child"])
         XCTAssertEqual(service.parent(of: service.sessions.first { $0.id == "codex:child" }!)?.id, "codex:parent")
     }
@@ -81,9 +81,9 @@ extension AgentActivityServiceTests {
             parentSessionId: "codex:a"
         ))
 
-        XCTAssertEqual(service.activeGroupCount, 1)
-        XCTAssertEqual(service.listSessions.count, 1)
-        XCTAssertTrue(["codex:a", "codex:b"].contains(service.listSessions[0].id))
+        XCTAssertEqual(service.notchSnapshot.activeGroupCount, 1)
+        XCTAssertEqual(service.notchSnapshot.listSessions.count, 1)
+        XCTAssertTrue(["codex:a", "codex:b"].contains(service.notchSnapshot.listSessions[0].id))
     }
 
     @MainActor

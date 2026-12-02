@@ -176,12 +176,7 @@ struct ActivitySessionDetailView: View {
         } label: {
             HStack(spacing: 9) {
                 ProviderIconView(provider: related.provider, size: 15)
-                Text(AgentRowPresentation.formattedRole(label))
-                    .font(NotchWindowFont.footnoteEmphasis)
-                    .foregroundStyle(NotchWindowPalette.secondaryText)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
-                    .background(NotchWindowPalette.raisedStrong, in: Capsule())
+                NotchChip(text: AgentRowPresentation.formattedRole(label))
                 Text(related.displayTitle)
                     .font(NotchWindowFont.caption)
                     .foregroundStyle(NotchWindowPalette.secondaryText)

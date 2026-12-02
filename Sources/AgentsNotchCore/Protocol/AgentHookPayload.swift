@@ -46,149 +46,63 @@ public struct AgentHookPayload: Decodable, Sendable {
     /// Antigravity PreInvocation sequence. 0 is the first model call.
     public var invocationNum: Int?
 
-    private enum CodingKeys: String, CodingKey {
-        // Grok camelCase
-        case sessionId, transcriptPath, cwd, workspaceRoot, hookEventName
-        case turnId, promptId, approvalsReviewer, prompt, source, reason, status
-        case toolName, toolUseId, toolCallId, toolInput, agentId, agentType, parentSessionId
-        case description, lastAssistantMessage, notificationType
-        case notificationMessage = "message"
-        case promptResponse, error, timestamp, createdAt
-
-        // Codex / Claude Code / Gemini CLI snake_case
-        case sessionIdSnake = "session_id"
-        case transcriptPathSnake = "transcript_path"
-        case workspaceRootSnake = "workspace_root"
-        case workspaceRootsSnake = "workspace_roots"
-        case hookEventNameSnake = "hook_event_name"
-        case turnIdSnake = "turn_id"
-        case approvalsReviewerSnake = "approvals_reviewer"
-        case toolNameSnake = "tool_name"
-        case toolUseIdSnake = "tool_use_id"
-        case toolCallIdSnake = "tool_call_id"
-        case toolInputSnake = "tool_input"
-        case agentIdSnake = "agent_id"
-        case agentTypeSnake = "agent_type"
-        case parentSessionIdSnake = "parent_session_id"
-        case lastAssistantMessageSnake = "last_assistant_message"
-        case notificationTypeSnake = "notification_type"
-        case promptResponseSnake = "prompt_response"
-        case errorMessageSnake = "error_message"
-        case createdAtSnake = "created_at"
-
-        // Cursor
-        case conversationIdSnake = "conversation_id"
-        case parentConversationIdSnake = "parent_conversation_id"
-
-        // Antigravity
-        case conversationIdCamel = "conversationId"
-        case workspacePaths
-        case toolCall
-        case terminationReason
-        case invocationNum
-
-        // OpenCode / Claude aliases
-        case subagentIdSnake = "subagent_id"
-        case subagentType
-        case subagentTypeSnake = "subagent_type"
-    }
-
     private struct NestedToolCall: Decodable {
         var name: String?
         var args: JSONValue?
     }
 
+    /// Field names differ per vendor: Grok and Antigravity use camelCase;
+    /// Codex, Claude Code, Gemini CLI, and Cursor use snake_case; OpenCode
+    /// adds `subagent_*`. Each field lists its aliases in priority order.
     public init(from decoder: Decoder) throws {
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        if let decodedSessionId = try values.decodeEitherIfPresent(
-            String.self,
-            forKey: .sessionId,
-            or: .sessionIdSnake
-        ) ?? values.decodeIfPresent(String.self, forKey: .conversationIdCamel) {
-            sessionId = decodedSessionId
-        } else {
-            sessionId = try values.decode(String.self, forKey: .conversationIdSnake)
+        let values = try decoder.container(keyedBy: AnyCodingKey.self)
+        guard let sessionId = values.first(String.self, "sessionId", "session_id", "conversationId", "conversation_id")
+        else {
+            throw DecodingError.keyNotFound(
+                AnyCodingKey("session_id"),
+                DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Missing session id")
+            )
         }
-        transcriptPath = try values.decodeEitherIfPresent(
-            String.self,
-            forKey: .transcriptPath,
-            or: .transcriptPathSnake
-        )
-        workspaceRoot = try values.decodeEitherIfPresent(
-            String.self,
-            forKey: .workspaceRoot,
-            or: .workspaceRootSnake
-        )
-        let workspaceRoots = try values.decodeIfPresent([String].self, forKey: .workspaceRootsSnake)
-        let workspacePaths = try values.decodeIfPresent([String].self, forKey: .workspacePaths)
-        // A present empty cwd (Cursor sends "") must not block workspace_root
-        // / workspace_roots. decodeIfPresent only falls through on nil.
-        cwd = try values.decodeIfPresent(String.self, forKey: .cwd)?.nonEmpty
+        self.sessionId = sessionId
+        transcriptPath = values.first(String.self, "transcriptPath", "transcript_path")
+        workspaceRoot = values.first(String.self, "workspaceRoot", "workspace_root")
+        // A present empty cwd (Cursor sends "") must not block the workspace fallbacks.
+        cwd = values.first(String.self, "cwd")?.nonEmpty
             ?? workspaceRoot?.nonEmpty
-            ?? workspaceRoots?.lazy.compactMap(\.nonEmpty).first
-            ?? workspacePaths?.lazy.compactMap(\.nonEmpty).first
+            ?? ["workspace_roots", "workspacePaths"].lazy
+            .compactMap { values.first([String].self, $0)?.lazy.compactMap(\.nonEmpty).first }
+            .first
             ?? ""
         // Antigravity omits hookEventName; the relay fills it from --event.
-        hookEventName = try values.decodeEitherIfPresent(
+        hookEventName = values.first(String.self, "hookEventName", "hook_event_name") ?? ""
+        turnId = values.first(String.self, "turnId", "turn_id")
+        promptId = values.first(String.self, "promptId")
+        approvalsReviewer = values.first(String.self, "approvalsReviewer", "approvals_reviewer")
+        prompt = values.first(String.self, "prompt")
+        source = values.first(String.self, "source")
+        reason = values.first(String.self, "reason", "status", "terminationReason")
+        let toolCall = values.first(NestedToolCall.self, "toolCall")
+        toolName = values.first(String.self, "toolName", "tool_name") ?? toolCall?.name
+        toolCallId = ["toolUseId", "toolCallId", "tool_use_id", "tool_call_id"].lazy
+            .compactMap { values.first(String.self, $0)?.nonEmpty }
+            .first
+        toolInput = values.first(JSONValue.self, "toolInput", "tool_input") ?? toolCall?.args
+        invocationNum = values.first(Int.self, "invocationNum")
+        agentId = values.first(String.self, "agentId", "agent_id", "subagent_id")
+        agentType = values.first(String.self, "agentType", "agent_type", "subagentType", "subagent_type")
+        parentSessionId = values.first(String.self, "parentSessionId", "parent_session_id", "parent_conversation_id")
+        description = values.first(String.self, "description")
+        lastAssistantMessage = values.first(
             String.self,
-            forKey: .hookEventName,
-            or: .hookEventNameSnake
-        ) ?? ""
-        turnId = try values.decodeEitherIfPresent(String.self, forKey: .turnId, or: .turnIdSnake)
-        promptId = try values.decodeIfPresent(String.self, forKey: .promptId)
-        approvalsReviewer = try values.decodeEitherIfPresent(
-            String.self,
-            forKey: .approvalsReviewer,
-            or: .approvalsReviewerSnake
+            "lastAssistantMessage", "last_assistant_message", "promptResponse", "prompt_response"
         )
-        prompt = try values.decodeIfPresent(String.self, forKey: .prompt)
-        source = try values.decodeIfPresent(String.self, forKey: .source)
-        reason = try values.decodeIfPresent(String.self, forKey: .reason)
-            ?? values.decodeIfPresent(String.self, forKey: .status)
-            ?? values.decodeIfPresent(String.self, forKey: .terminationReason)
-        toolName = try values.decodeEitherIfPresent(String.self, forKey: .toolName, or: .toolNameSnake)
-        let camelToolUseId = try values.decodeIfPresent(String.self, forKey: .toolUseId)?.nonEmpty
-        let camelToolCallId = try values.decodeIfPresent(String.self, forKey: .toolCallId)?.nonEmpty
-        let snakeToolUseId = try values.decodeIfPresent(String.self, forKey: .toolUseIdSnake)?.nonEmpty
-        let snakeToolCallId = try values.decodeIfPresent(String.self, forKey: .toolCallIdSnake)?.nonEmpty
-        toolCallId = camelToolUseId ?? camelToolCallId ?? snakeToolUseId ?? snakeToolCallId
-        toolInput = try values.decodeEitherIfPresent(JSONValue.self, forKey: .toolInput, or: .toolInputSnake)
-        if let toolCall = try values.decodeIfPresent(NestedToolCall.self, forKey: .toolCall) {
-            if toolName == nil { toolName = toolCall.name }
-            if toolInput == nil { toolInput = toolCall.args }
-        }
-        invocationNum = try values.decodeIfPresent(Int.self, forKey: .invocationNum)
-        agentId = try values.decodeEitherIfPresent(String.self, forKey: .agentId, or: .agentIdSnake)
-            ?? values.decodeIfPresent(String.self, forKey: .subagentIdSnake)
-        agentType = try values.decodeEitherIfPresent(String.self, forKey: .agentType, or: .agentTypeSnake)
-            ?? values.decodeEitherIfPresent(String.self, forKey: .subagentType, or: .subagentTypeSnake)
-        parentSessionId = try values.decodeEitherIfPresent(
-            String.self,
-            forKey: .parentSessionId,
-            or: .parentSessionIdSnake
-        ) ?? values.decodeIfPresent(String.self, forKey: .parentConversationIdSnake)
-        description = try values.decodeIfPresent(String.self, forKey: .description)
-        lastAssistantMessage = try values.decodeEitherIfPresent(
-            String.self,
-            forKey: .lastAssistantMessage,
-            or: .lastAssistantMessageSnake
+        notificationType = values.first(String.self, "notificationType", "notification_type")
+        notificationMessage = values.first(String.self, "message")
+        // OpenCode and others emit error as {"message":"..."}.
+        error = values.decodeFlexibleStringIfPresent(forKey: AnyCodingKey("error"))
+            ?? values.decodeFlexibleStringIfPresent(forKey: AnyCodingKey("error_message"))
+        timestamp = values.decodeFlexibleDateIfPresent(
+            forKeys: ["timestamp", "createdAt", "created_at"].map(AnyCodingKey.init)
         )
-        notificationType = try values.decodeEitherIfPresent(
-            String.self,
-            forKey: .notificationType,
-            or: .notificationTypeSnake
-        )
-        notificationMessage = try values.decodeIfPresent(String.self, forKey: .notificationMessage)
-        let promptResponse = try values.decodeEitherIfPresent(
-            String.self,
-            forKey: .promptResponse,
-            or: .promptResponseSnake
-        )
-        lastAssistantMessage = lastAssistantMessage ?? promptResponse
-        // OpenCode and others emit error as {"message":"..."}. A strict String
-        // decode would throw and drop an otherwise-valid hook.
-        error = values.decodeFlexibleStringIfPresent(forKey: .error)
-            ?? values.decodeFlexibleStringIfPresent(forKey: .errorMessageSnake)
-        timestamp = values.decodeFlexibleDateIfPresent(forKeys: [.timestamp, .createdAt, .createdAtSnake])
     }
 }

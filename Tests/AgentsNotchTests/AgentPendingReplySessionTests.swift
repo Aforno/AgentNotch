@@ -90,10 +90,10 @@ final class AgentPendingReplySessionTests: XCTestCase {
             pendingReply: pending
         ))
 
-        XCTAssertEqual(service.attentionCount, 1)
-        XCTAssertEqual(service.attentionSession?.pendingReply, pending)
-        XCTAssertEqual(service.attentionSession?.currentActivity, "Needs command approval")
-        XCTAssertEqual(service.attentionSession?.updatedAt, toolTime)
+        XCTAssertEqual(service.notchSnapshot.attentionCount, 1)
+        XCTAssertEqual(service.notchSnapshot.attentionSession?.pendingReply, pending)
+        XCTAssertEqual(service.notchSnapshot.attentionSession?.currentActivity, "Needs command approval")
+        XCTAssertEqual(service.notchSnapshot.attentionSession?.updatedAt, toolTime)
     }
 
     @MainActor

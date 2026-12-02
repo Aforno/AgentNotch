@@ -31,7 +31,7 @@ final class AgentActivityServiceTests: XCTestCase {
         XCTAssertEqual(service.sessions[0].task, "Fix authentication")
         XCTAssertEqual(service.sessions[0].state, .editing)
         XCTAssertEqual(service.sessions[0].recentFiles, ["Sources/AuthService.swift"])
-        XCTAssertEqual(service.activeSessions.count, 1)
+        XCTAssertEqual(service.notchSnapshot.activeSessions.count, 1)
     }
 
     @MainActor
@@ -93,7 +93,7 @@ final class AgentActivityServiceTests: XCTestCase {
             timestamp: base.addingTimeInterval(4)
         ))
 
-        XCTAssertEqual(service.activeProviders, [.codex, .claudeCode])
+        XCTAssertEqual(service.notchSnapshot.activeProviders, [.codex, .claudeCode])
     }
 
     @MainActor
@@ -276,6 +276,31 @@ final class AgentActivityServiceTests: XCTestCase {
         XCTAssertEqual(service.sessions[0].workflows.count, 1)
         XCTAssertEqual(service.sessions[0].workflows[0].title, "Ship feature")
         XCTAssertEqual(service.sessions[0].workflows[0].status, .completed)
+    }
+
+    @MainActor
+    func testWorkflowUpdateKeepsItsPositionAmongEqualTimestamps() {
+        let service = AgentActivityService()
+        let base = Date(timeIntervalSince1970: 100)
+        for id in ["b", "a"] {
+            service.ingest(AgentEvent(
+                type: .activity,
+                sessionId: "flows",
+                provider: .codex,
+                timestamp: base,
+                workflowUpdate: AgentWorkflowUpdate(id: id, status: .running)
+            ))
+        }
+        let order = service.sessions[0].workflows.map(\.id)
+        service.ingest(AgentEvent(
+            type: .activity,
+            sessionId: "flows",
+            provider: .codex,
+            timestamp: base,
+            workflowUpdate: AgentWorkflowUpdate(id: order[0], status: .completed)
+        ))
+
+        XCTAssertEqual(service.sessions[0].workflows.map(\.id), order)
     }
 
     @MainActor

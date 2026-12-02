@@ -133,13 +133,6 @@ final class ActivityCenterProjectionTests: XCTestCase {
         }
     }
 
-    func testLegacyThirtyDayFilterMigratesToSevenDays() {
-        XCTAssertEqual(ActivityDateFilter.fromPersistedValue("thirtyDays"), .sevenDays)
-        XCTAssertEqual(ActivityDateFilter.fromPersistedValue("today"), .today)
-        XCTAssertEqual(ActivityDateFilter.fromPersistedValue("invalid"), .all)
-        XCTAssertEqual(ActivityDateFilter.allCases, [.all, .today, .sevenDays])
-    }
-
     func testLegacyProviderAliasesShareOneFilterOptionAndMatchCanonicalSelection() {
         let now = Date(timeIntervalSince1970: 30_000)
         var legacy = makeSession(

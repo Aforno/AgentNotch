@@ -165,8 +165,8 @@ final class CodexSessionTitleResolverTests: XCTestCase {
         }
 
         XCTAssertEqual(service.sessions.first?.task, "Generate commit message")
-        XCTAssertTrue(service.listSessions.isEmpty)
-        XCTAssertTrue(service.activeSessions.isEmpty)
+        XCTAssertTrue(service.notchSnapshot.listSessions.isEmpty)
+        XCTAssertTrue(service.notchSnapshot.activeSessions.isEmpty)
         XCTAssertTrue(service.sessions.contains { $0.id == "codex:thr_commit" })
     }
 

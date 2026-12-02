@@ -1,11 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// Interactive vocabulary for the notch surface.
-///
-/// Hover and press fills distinguish controls from labels. Row highlight is
-/// inset so content stays aligned with dividers and chrome.
-
 /// Full-width list row: inset rounded highlight on hover, stronger on press.
 ///
 /// The highlight is inset via the background layer rather than by padding the
@@ -45,6 +40,21 @@ struct NotchGlyphButtonStyle: ButtonStyle {
                 )
                 .contentShape(Rectangle())
         }
+    }
+}
+
+/// Static capsule label for roles and projects. Interactive chips use
+/// `NotchCapsuleChipStyle` instead.
+struct NotchChip: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(NotchWindowFont.footnoteEmphasis)
+            .foregroundStyle(NotchWindowPalette.secondaryText)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(NotchWindowPalette.raisedStrong, in: Capsule())
     }
 }
 

@@ -218,6 +218,11 @@ package enum AgentProcessIdentity {
         }
     }
 
+    /// Whether a process with this id exists (signal 0 probes without sending).
+    package static func isAlive(_ processIdentifier: Int32) -> Bool {
+        processIdentifier > 0 && kill(processIdentifier, 0) == 0
+    }
+
     package static func startedAt(for processIdentifier: Int32) -> Date? {
         guard let info = bsdInfo(for: processIdentifier) else { return nil }
         return Date(

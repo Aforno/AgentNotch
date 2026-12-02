@@ -33,10 +33,6 @@ enum ActivityDateFilter: String, CaseIterable, Identifiable {
         }
     }
 
-    static func fromPersistedValue(_ rawValue: String) -> ActivityDateFilter {
-        rawValue == "thirtyDays" ? .sevenDays : ActivityDateFilter(rawValue: rawValue) ?? .all
-    }
-
     func includes(_ date: Date, now: Date, calendar: Calendar = .current) -> Bool {
         switch self {
         case .all: true
