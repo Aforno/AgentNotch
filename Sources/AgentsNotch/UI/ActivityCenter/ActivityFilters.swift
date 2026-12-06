@@ -87,8 +87,14 @@ struct ActivityQuery {
 
 private extension AgentSession {
     var searchText: String {
-        ([task, activity, cwd ?? "", provider.displayName, agentRole ?? "", plan?.title ?? ""]
-            + recentFiles + events.map(\.activity) + (plan?.steps ?? []).map(\.title)
-            + workflows.flatMap { [$0.title] + $0.steps.map(\.title) }).joined(separator: " ")
+        var fields: [String] = [task, activity, cwd ?? "", provider.displayName, agentRole ?? "", plan?.title ?? ""]
+        fields.append(contentsOf: recentFiles)
+        fields.append(contentsOf: events.map(\.activity))
+        if let plan { fields.append(contentsOf: plan.steps.map(\.title)) }
+        for workflow in workflows {
+            fields.append(workflow.title)
+            fields.append(contentsOf: workflow.steps.map(\.title))
+        }
+        return fields.joined(separator: " ")
     }
 }
