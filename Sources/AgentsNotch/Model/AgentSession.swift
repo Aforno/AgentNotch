@@ -1,0 +1,205 @@
+import Foundation
+
+/// One agent conversation (or subagent) folded from its events.
+struct AgentSession: Codable, Hashable, Identifiable, Sendable {
+    let id: String
+    var provider: AgentProvider
+    var task = TaskTitle.untitled
+    var activity: String
+    var state: AgentState
+    var startedAt: Date
+    var updatedAt: Date
+    var completedAt: Date?
+    var cwd: String?
+    var projectName: String?
+    var recentFiles: [String] = []
+    /// Newest first, capped at `eventLimit`; the Activity timeline renders it.
+    var events: [AgentEvent] = []
+    var applicationURL: URL?
+    var origin: AgentOrigin?
+    var parentSessionId: String?
+    var agentRole: String?
+    var plan: AgentPlan?
+    var workflows: [AgentWorkflow] = []
+    var pendingReplies: [PendingReply] = []
+    var officialTitle = false
+    var isInternalHelper = false
+    /// Survives event eviction so a stale Stop cannot settle a newer turn.
+    var turnStartedAt: Date?
+
+    static let eventLimit = 50
+    static let historyLimit = 6
+
+    init(event: AgentEvent) {
+        id = event.sessionId
+        provider = event.provider
+        activity = event.activity
+        state = event.state
+        startedAt = event.timestamp
+        updatedAt = event.timestamp
+        turnStartedAt = event.hook == .userPromptSubmit ? event.timestamp : nil
+        mergeContext(event)
+        advance(with: event)
+        record(event)
+    }
+
+    var isActive: Bool { state.isActive }
+    var isSubagent: Bool { parentSessionId != nil }
+    var pendingReply: PendingReply? { pendingReplies.last }
+    var displayTitle: String { TaskTitle.displayable(task) ?? projectName ?? TaskTitle.untitled }
+
+    /// Folds `event` in. Returns whether it advanced the session's state.
+    /// Each hold in `advances(to:)` is a separately discovered ordering bug.
+    @discardableResult
+    mutating func apply(_ event: AgentEvent) -> Bool {
+        defer { record(event) }
+        startedAt = min(startedAt, event.timestamp)
+        if event.hook == .userPromptSubmit {
+            turnStartedAt = max(turnStartedAt ?? .distantPast, event.timestamp)
+        }
+        guard advances(to: event) else {
+            mergeContext(event)
+            if cwd == nil { setDirectory(event.cwd) }
+            if event.timestamp >= updatedAt { mergeExecution(event) }
+            if event.state == .waitingForUser, let reply = event.pendingReply { addReply(reply) }
+            return false
+        }
+        mergeContext(event)
+        advance(with: event)
+        return true
+    }
+
+    mutating func complete(as terminal: AgentState = .completed, at date: Date) {
+        guard isActive else { return }
+        state = terminal
+        activity = terminal == .failed ? "Session failed" : "Session ended"
+        completedAt = date
+        updatedAt = max(updatedAt, date)
+        pendingReplies = []
+        settlePlan(at: date)
+    }
+
+    /// Cold start: keep recency and text, but stop claiming the agent is working.
+    mutating func markUnknown() {
+        guard isActive, state != .waitingForUser else { return }
+        state = .unknown
+    }
+
+    /// Apply workflow evidence without adding a live event or refreshing its last-active time.
+    mutating func restoreWorkflow(_ event: AgentEvent) {
+        guard state == .unknown, event.timestamp >= (turnStartedAt ?? .distantPast) else { return }
+        mergeExecution(event)
+        state = event.state
+        activity = event.activity
+        updatedAt = max(updatedAt, event.timestamp)
+        completedAt = state.isTerminal ? updatedAt : nil
+        settlePlan(at: updatedAt)
+    }
+
+    private func advances(to event: AgentEvent) -> Bool {
+        let terminal = event.state.isTerminal
+        // A completion from before the latest prompt belongs to an older turn.
+        if terminal, let turnStartedAt, event.timestamp < turnStartedAt { return false }
+        if ignoresGrokSettlement(event) { return false }
+        let starts = event.hook == .sessionStart || event.hook == .subagentStart
+        // Delayed SessionStart must never rewind progressed work or clear a wait.
+        if starts, !terminal, isActive, state != .starting, state != .unknown { return false }
+        let resumes = starts || event.hook == .userPromptSubmit
+        // A same-instant event must not hide a prompt that is still waiting.
+        if event.timestamp == updatedAt, state == .waitingForUser, !terminal, !resumes { return false }
+        // Only an explicit new turn reopens a finished session.
+        if state.isTerminal, !terminal, !resumes { return false }
+        // A registered reply may arrive after a concurrent tool event.
+        if event.state == .waitingForUser, event.pendingReply != nil { return true }
+        // Concurrent hooks reorder; a terminal event still wins over activity.
+        return event.timestamp >= updatedAt || (isActive && terminal)
+    }
+
+    /// Grok repeats turn-end signals: an idle ping after a real outcome, and
+    /// Stops for prompts we know are older than the current one.
+    private func ignoresGrokSettlement(_ event: AgentEvent) -> Bool {
+        guard provider == .grok else { return false }
+        if event.hook == .notification, event.state.isTerminal { return state.isTerminal }
+        guard event.hook?.isTurnEnd == true, let promptId = event.promptId else { return false }
+        let prompts = events.filter { $0.hook == .userPromptSubmit }.compactMap(\.promptId)
+        return prompts.first.map { $0 != promptId && prompts.contains(promptId) } ?? false
+    }
+
+    private mutating func advance(with event: AgentEvent) {
+        // Other tools may finish while a permission hook is still blocked.
+        let keepsWait = state == .waitingForUser && !pendingReplies.isEmpty
+            && event.state.isActive && event.state != .waitingForUser
+        if !keepsWait {
+            state = event.state
+            activity = event.activity.nonEmpty ?? activity
+        }
+        updatedAt = max(updatedAt, event.timestamp)
+        completedAt = state.isTerminal ? event.timestamp : nil
+        setDirectory(event.cwd)
+        if let file = event.file?.nonEmpty {
+            recentFiles = Array(([file] + recentFiles.filter { $0 != file }).prefix(Self.historyLimit))
+        }
+        mergeExecution(event)
+        if state == .completed { settlePlan(at: event.timestamp) }
+        if event.state.isTerminal { pendingReplies = [] }
+        if event.state == .waitingForUser, let reply = event.pendingReply { addReply(reply) }
+    }
+
+    private mutating func mergeContext(_ event: AgentEvent) {
+        applicationURL = event.applicationURL ?? applicationURL
+        origin = event.origin ?? origin
+        parentSessionId = event.parentSessionId ?? parentSessionId
+        agentRole = event.agentRole ?? agentRole
+        officialTitle = officialTitle || event.officialTitle
+        isInternalHelper = isInternalHelper || TaskTitle.isInternalHelper(event.task, provider: provider)
+        if event.officialTitle, let title = TaskTitle.displayable(event.task) {
+            task = title
+        } else {
+            task = TaskTitle.merged(current: task, incoming: event.task, projectName: projectName)
+        }
+    }
+
+    private mutating func setDirectory(_ directory: String?) {
+        guard let directory = directory?.nonEmpty, directory != cwd else { return }
+        cwd = directory
+        projectName = ProjectIdentity.name(of: directory)
+    }
+
+    private mutating func mergeExecution(_ event: AgentEvent) {
+        if let incoming = event.plan, incoming.updatedAt >= plan?.updatedAt ?? .distantPast {
+            plan = incoming
+        }
+        guard let update = event.workflow else { return }
+        let existing = workflows.first { $0.id == update.id }
+        guard event.timestamp >= existing?.updatedAt ?? .distantPast else { return }
+        let merged = AgentWorkflow(
+            id: update.id,
+            title: update.title?.nonEmpty ?? existing?.title ?? "Workflow",
+            status: update.status ?? existing?.status ?? .running,
+            steps: update.steps ?? existing?.steps ?? [],
+            updatedAt: event.timestamp
+        )
+        workflows = Array(([merged] + workflows.filter { $0.id != update.id }).prefix(Self.historyLimit))
+    }
+
+    private mutating func addReply(_ reply: PendingReply) {
+        pendingReplies = pendingReplies.filter { $0.id != reply.id } + [reply]
+    }
+
+    private mutating func settlePlan(at date: Date) {
+        guard state == .completed, var settled = plan else { return }
+        for index in settled.steps.indices where settled.steps[index].status == .pending
+            || settled.steps[index].status == .inProgress {
+            settled.steps[index].status = .completed
+        }
+        guard settled != plan else { return }
+        settled.updatedAt = max(settled.updatedAt, date)
+        plan = settled
+    }
+
+    private mutating func record(_ event: AgentEvent) {
+        let index = events.firstIndex { $0.timestamp <= event.timestamp } ?? events.endIndex
+        events.insert(event, at: index)
+        if events.count > Self.eventLimit { events.removeLast(events.count - Self.eventLimit) }
+    }
+}

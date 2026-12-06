@@ -1,0 +1,97 @@
+import Foundation
+import Sparkle
+import Testing
+@testable import AgentsNotch
+
+private func session(_ id: String, _ state: AgentState = .running, provider: AgentProvider = .codex,
+                     parent: String? = nil, cwd: String? = nil) -> AgentSession {
+    var session = AgentSession(event: AgentEvent(sessionId: id, provider: provider, state: state, activity: "", cwd: cwd))
+    session.parentSessionId = parent
+    return session
+}
+
+struct PresentationTests {
+    @Test func linkedWorktreesAreNamedAfterTheirRepository() throws {
+        let checkout = try LinkedGitWorktree.make()
+        defer { try? FileManager.default.removeItem(at: checkout.root) }
+        #expect(ProjectIdentity.name(of: checkout.worktree.path) == checkout.repositoryName)
+    }
+
+    @Test func onlyTerminalTTYPathsReachAppleScript() {
+        let origin = { (tty: String) in AgentOrigin(bundleIdentifier: "com.apple.Terminal", tty: tty) }
+        #expect(OpenDestination.terminalFocusScript(origin("/dev/ttys004"))?.contains("/dev/ttys004") == true)
+        #expect(OpenDestination.terminalFocusScript(origin("/dev/ttys004\" & do shell script \"x")) == nil)
+    }
+
+    @Test func codexThreadsOpenOnlyForOfficialRootsOrSubagents() {
+        var root = session("codex:abc-123")
+        #expect(OpenDestination.codexThreadURL(for: root) == nil)
+        root.officialTitle = true
+        #expect(OpenDestination.codexThreadURL(for: root)?.absoluteString == "codex://threads/abc-123")
+        let child = session("codex:abc-123:agent", parent: "codex:abc-123")
+        #expect(OpenDestination.codexThreadURL(for: child)?.absoluteString == "codex://threads/abc-123")
+    }
+
+    @Test func archivesAreAttributedToTheirReleaseChannel() throws {
+        let url = { (tag: String) in try #require(URL(string: "https://github.com/o/r/releases/download/\(tag)/App.zip")) }
+        #expect(UpdateChannel(archive: try url("v1.2.0")) == .stable)
+        #expect(UpdateChannel(archive: try url("nightly")) == .nightly)
+        #expect(UpdateChannel(archive: try url("nightly-preview")) == .preview)
+        #expect(UpdateChannel(archive: try url("other")) == nil)
+    }
+
+    @Test func toolStartsFoldIntoTheirFinish() {
+        let start = Date(timeIntervalSince1970: 0)
+        let events = [
+            AgentEvent(sessionId: "s", provider: .codex, hook: .postToolUse, state: .running, activity: "Ran command",
+                       timestamp: start.addingTimeInterval(4), tool: "Bash"),
+            AgentEvent(sessionId: "s", provider: .codex, hook: .preToolUse, state: .executingTool, activity: "Running command",
+                       timestamp: start, tool: "Bash"),
+        ]
+        let rows = ActivityDetailView.timeline(events)
+        #expect(rows.map(\.event.activity) == ["Ran command"])
+        #expect(rows.first?.duration == 4)
+    }
+
+    @Test func querySectionsKeepRootsForContextAndGroupByProject() {
+        let groups = [
+            SessionGroup(members: [session("a", cwd: "/r/one"), session("a1", .waitingForUser, parent: "a")]),
+            SessionGroup(members: [session("b", .completed, cwd: "/r/two")]),
+        ]
+        let attention = ActivityQuery(status: .attention).sections(groups)
+        #expect(attention.map(\.id) == ["/r/one"])
+        #expect(attention.first?.groups.first?.members.map(\.id) == ["a", "a1"])
+        #expect(ActivityQuery(project: "/r/two").sections(groups).flatMap(\.groups).map(\.id) == ["b"])
+    }
+
+    @Test func concurrentCallsToTheSameToolUseTheirOwnDurations() {
+        func tool(_ id: String, _ hook: HookEventName, _ time: TimeInterval) -> AgentEvent {
+            AgentEvent(sessionId: "s", provider: .codex, hook: hook, state: .running, activity: "",
+                       timestamp: Date(timeIntervalSince1970: time), tool: "Bash", toolCallID: id)
+        }
+        let rows = ActivityDetailView.timeline([tool("b", .postToolUse, 14), tool("a", .postToolUseFailure, 11),
+                                                tool("b", .preToolUse, 6), tool("a", .preToolUse, 1)])
+        #expect(rows.map(\.event.toolCallID) == ["b", "a"])
+        #expect(rows.map(\.duration) == [8, 10])
+    }
+
+    @Test @MainActor func onlyAnExplicitInstallSurvivesAnAutomaticUpdateOptOut() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let service = UpdateService(defaults: defaults)
+        defaults.set(true, forKey: AppPreferences.Key.automaticallyCheckForUpdates)
+        defaults.set(true, forKey: AppPreferences.Key.automaticallyInstallUpdates)
+        var choices: [SPUUserUpdateChoice] = []
+        service.offer(version: "2") { choices.append($0) }
+        defaults.set(false, forKey: AppPreferences.Key.automaticallyInstallUpdates)
+        service.showReady { choices.append($0) }
+        #expect(choices == [.install, .skip])
+
+        choices.removeAll()
+        service.offer(version: "2") { choices.append($0) }
+        service.download()
+        service.showReady { choices.append($0) }
+        #expect(choices == [.install, .install])
+    }
+}

@@ -1,256 +1,303 @@
 import Foundation
 import Observation
-import os
 import Sparkle
 
+/// Which GitHub release feed Sparkle checks. Stable uses `SUFeedURL` from Info.plist;
+/// preview builds bake the preview feed into theirs.
+enum UpdateChannel: String, CaseIterable, Identifiable {
+    case stable, nightly, preview
+
+    static let selectable: [Self] = [.stable, .nightly]
+    static let releases = URL(string: "https://github.com/Aforno/AgentNotch/releases")
+
+    var id: String { rawValue }
+    var title: String { rawValue.capitalized }
+
+    private var tag: String? {
+        switch self {
+        case .stable: nil
+        case .nightly: "nightly"
+        case .preview: "nightly-preview"
+        }
+    }
+
+    /// Feed override for Sparkle; nil keeps the Info.plist feed.
+    var feedURL: String? { tag.map { "https://github.com/Aforno/AgentNotch/releases/download/\($0)/appcast.xml" } }
+
+    var releasePage: URL? { UpdateChannel.releases?.appendingPathComponent(tag.map { "tag/\($0)" } ?? "latest") }
+
+    /// The channel an archive URL was published to, so a staged download from another channel is discarded.
+    init?(archive: URL) {
+        let release = archive.deletingLastPathComponent()
+        guard release.deletingLastPathComponent().lastPathComponent == "download" else { return nil }
+        let tag = release.lastPathComponent
+        guard let channel = Self.allCases.first(where: { $0.tag == tag }) ?? (tag.hasPrefix("v") ? .stable : nil)
+        else { return nil }
+        self = channel
+    }
+}
+
+/// Where an update stands. Offers carry Sparkle's reply, so acting on one is always possible.
+enum UpdateState {
+    case idle
+    case checking
+    case upToDate
+    /// This build is newer than the newest stable release; the next update comes from Stable.
+    case aheadOfStable
+    case available(version: String, reply: (SPUUserUpdateChoice) -> Void)
+    case downloading(version: String, progress: Double)
+    case ready(version: String, reply: (SPUUserUpdateChoice) -> Void)
+    case installing
+    case failed(String)
+    /// Source and manual builds update by hand.
+    case unavailable(String)
+}
+
+/// Drives Sparkle headlessly: it is the user driver, so Settings shows `state` instead of Sparkle windows.
 @Observable
 @MainActor
-final class UpdateService {
-    static let packagedOnlyMessage = "Source builds update manually. Rebuild from source or download the latest beta."
-    static let manualUpdatesMessage = "This beta updates manually. Download the latest release, quit Agent Notch, and replace the app in Applications."
-    var isManualPreview: Bool { bundle.object(forInfoDictionaryKey: "AgentNotchManualUpdates") as? Bool == true }
-    var selectedChannel: UpdateChannel {
-        if bundle.object(forInfoDictionaryKey: "SUFeedURL") as? String == UpdateChannel.previewFeedURL {
-            return .preview
-        }
-        return UpdateChannel.selected(in: preferences)
+final class UpdateService: NSObject, SPUUserDriver, SPUUpdaterDelegate {
+    private(set) var state = UpdateState.idle
+    /// Shows Settings so a user-initiated check has a visible result.
+    @ObservationIgnored var presentStatus: () -> Void = {}
+    @ObservationIgnored private var updater: SPUUpdater?
+    @ObservationIgnored private var cancelDownload: (() -> Void)?
+    @ObservationIgnored private var bytes: (expected: UInt64, received: UInt64) = (0, 0)
+    @ObservationIgnored private var installRequested = false
+    /// A channel switch waits for Sparkle's current session to end, then checks the new feed.
+    @ObservationIgnored private var recheckPending = false
+    private let bundle = Bundle.main
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        super.init()
     }
 
-    private(set) var channelCheckPending = false
-    private(set) var state: UpdateState = .idle
+    var currentVersion: String { bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0" }
 
-    /// Opens Settings → General so a user-initiated check has a visible result.
-    var presentStatus: (() -> Void)?
-
-    private var updater: SPUUpdater?
-    private var driver: SparkleUpdateDriver?
-    private let feedDelegate = UpdateChannelFeedDelegate()
-    private var foundReply: ((SPUUserUpdateChoice) -> Void)?
-    private var installReply: ((SPUUserUpdateChoice) -> Void)?
-    private var userRequestedInstall = false
-    private var started = false
-    private let bundle: Bundle
-    private let preferences: UserDefaults
-    private static let logger = Logger(subsystem: "com.afonsoferreira.AgentNotch", category: "updates")
-
-    init(bundle: Bundle = .main, preferences: UserDefaults = .standard) {
-        self.bundle = bundle
-        self.preferences = preferences
+    var channel: UpdateChannel {
+        if bundle.object(forInfoDictionaryKey: "SUFeedURL") as? String == UpdateChannel.preview.feedURL { return .preview }
+        return defaults.string(forKey: AppPreferences.Key.updateChannel) == UpdateChannel.nightly.rawValue ? .nightly : .stable
     }
 
-    private var automaticallyInstalls: Bool {
-        preferences.bool(forKey: AppPreferences.Key.automaticallyCheckForUpdates)
-            && preferences.bool(forKey: AppPreferences.Key.automaticallyInstallUpdates)
+    private var autoInstall: Bool {
+        defaults.bool(forKey: AppPreferences.Key.automaticallyCheckForUpdates)
+            && defaults.bool(forKey: AppPreferences.Key.automaticallyInstallUpdates)
     }
 
-    var currentVersion: String {
-        bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
-    }
-
-    static var hostCanUseSparkle: Bool {
-        unavailabilityMessage(in: .main) == nil
-    }
-
-    /// Manual builds opt out before Sparkle can start or fetch a feed.
-    static func unavailabilityMessage(in bundle: Bundle) -> String? {
-        guard bundle.bundleIdentifier == "com.afonsoferreira.AgentNotch",
-              bundle.bundlePath.hasSuffix(".app") else { return packagedOnlyMessage }
+    private var unavailableReason: String? {
+        let manual = "Source builds update manually. Rebuild from source or download the latest release."
+        guard bundle.bundleIdentifier == "com.afonsoferreira.AgentNotch", bundle.bundlePath.hasSuffix(".app") else { return manual }
         if bundle.object(forInfoDictionaryKey: "AgentNotchManualUpdates") as? Bool == true {
-            return manualUpdatesMessage
+            return "This beta updates manually. Download the latest release and replace the app in Applications."
         }
+        let sparkle = bundle.privateFrameworksPath.map { "\($0)/Sparkle.framework" } ?? ""
         guard bundle.object(forInfoDictionaryKey: "SUFeedURL") is String,
               bundle.object(forInfoDictionaryKey: "SUPublicEDKey") is String,
-              FileManager.default.fileExists(
-                  atPath: bundle.privateFrameworksPath.map { "\($0)/Sparkle.framework" } ?? ""
-              ) else { return packagedOnlyMessage }
+              FileManager.default.fileExists(atPath: sparkle) else { return manual }
         return nil
     }
 
     func start() {
-        guard !started else { return }
-        if let message = Self.unavailabilityMessage(in: bundle) {
-            started = true
-            state = .unavailable(message)
-            return
-        }
-
-        let driver = SparkleUpdateDriver()
-        driver.service = self
-        feedDelegate.service = self
-        let updater = SPUUpdater(
-            hostBundle: bundle,
-            applicationBundle: bundle,
-            userDriver: driver,
-            delegate: feedDelegate
-        )
-        // Keep downloads in the custom driver so channel changes can cancel them.
+        guard updater == nil else { return }
+        if let unavailableReason { return state = .unavailable(unavailableReason) }
+        let updater = SPUUpdater(hostBundle: bundle, applicationBundle: bundle, userDriver: self, delegate: self)
+        // Downloads stay manual so a channel switch can cancel them.
         updater.automaticallyDownloadsUpdates = false
         updater.sendsSystemProfile = false
         do {
             try updater.start()
-            // Only latch after Sparkle accepts the session so Retry can start() again.
-            started = true
-            updater.automaticallyChecksForUpdates = preferences.bool(
-                forKey: AppPreferences.Key.automaticallyCheckForUpdates
-            )
-            self.driver = driver
             self.updater = updater
-            checkInBackgroundIfIdle()
+            preferencesChanged()
         } catch {
-            Self.logger.error("Sparkle failed to start: \(error.localizedDescription, privacy: .public)")
             state = .failed(error.localizedDescription)
         }
     }
 
-    func setAutomaticChecksEnabled(_ enabled: Bool) {
-        start()
-        updater?.automaticallyChecksForUpdates = enabled
-        guard enabled else { return }
-        installPendingUpdateAutomatically()
-        checkInBackgroundIfIdle()
-    }
-
-    /// Apply new preferences to an existing offer or check in the background.
-    func automaticInstallationPreferenceDidChange() {
-        guard automaticallyInstalls else { return }
-        installPendingUpdateAutomatically()
-        checkInBackgroundIfIdle()
-    }
-
-    private func installPendingUpdateAutomatically() {
-        guard automaticallyInstalls else { return }
-        beginDownload()
-        install()
-    }
-
-    private func checkInBackgroundIfIdle() {
-        if let updater, updater.automaticallyChecksForUpdates, !updater.sessionInProgress {
-            updater.checkForUpdatesInBackground()
+    /// Applies the automatic check and install preferences.
+    func preferencesChanged() {
+        guard let updater else { return }
+        updater.automaticallyChecksForUpdates = defaults.bool(forKey: AppPreferences.Key.automaticallyCheckForUpdates)
+        if autoInstall {
+            beginDownload()
+            install()
         }
+        if updater.automaticallyChecksForUpdates, !updater.sessionInProgress { updater.checkForUpdatesInBackground() }
     }
 
-    /// Retire the previous Sparkle session before checking the newly selected feed.
-    func channelDidChange() {
-        start()
+    /// Drops any offer from the old feed, then checks the new one once Sparkle is idle.
+    func channelChanged() {
         guard updater != nil else { return }
-        discardPreviousOffer()
-        checkSelectedChannelIfPending()
-    }
-
-    func discardPreviousOffer() {
-        channelCheckPending = true
+        recheckPending = true
+        cancelDownload?()
+        cancelDownload = nil
+        switch state {
+        case let .available(_, reply): reply(.dismiss)
+        // Skipping a prepared installation also cancels Sparkle's install-on-quit.
+        case let .ready(_, reply): reply(.skip)
+        default: break
+        }
+        installRequested = false
         state = .checking
-        userRequestedInstall = false
-        let download = foundReply
-        let install = installReply
-        foundReply = nil
-        installReply = nil
-        driver?.cancelCurrentOperation()
-        download?(.dismiss)
-        // Skipping a prepared installation cancels Sparkle's install-on-quit.
-        install?(.skip)
-    }
-
-    func checkSelectedChannelIfPending() {
-        guard channelCheckPending, let updater, !updater.sessionInProgress else { return }
-        channelCheckPending = false
-        updater.checkForUpdates()
+        recheckIfPending()
     }
 
     func check() {
-        presentStatusSurface()
+        presentStatus()
         start()
-        guard let updater, !channelCheckPending else { return }
+        guard let updater, !recheckPending else { return }
         updater.checkForUpdates()
     }
 
-    func presentStatusSurface() {
-        presentStatus?()
-    }
-
-    /// A single user action authorizes both the download and the relaunch.
-    func downloadAndInstall() {
-        guard foundReply != nil else { return }
-        userRequestedInstall = true
+    /// One click authorizes both the download and the relaunch.
+    func download() {
+        guard case .available = state else { return }
+        installRequested = true
         beginDownload()
     }
 
     private func beginDownload() {
-        guard let reply = foundReply else { return }
-        foundReply = nil
-        apply(.downloadStarted)
+        guard case let .available(version, reply) = state else { return }
+        state = .downloading(version: version, progress: 0)
         reply(.install)
     }
 
     func install() {
-        guard let reply = installReply else { return }
-        installReply = nil
-        userRequestedInstall = false
-        apply(.installStarted)
+        guard case let .ready(_, reply) = state else { return }
+        state = .installing
         reply(.install)
     }
 
-    func noteUserInitiatedCheck() {
-        apply(.checkStarted)
+    private func recheckIfPending() {
+        guard recheckPending, let updater, !updater.sessionInProgress else { return }
+        recheckPending = false
+        updater.checkForUpdates()
     }
 
-    func noteUpdateAvailable(
-        version: String,
-        download: @escaping (SPUUserUpdateChoice) -> Void
-    ) {
-        foundReply = download
-        apply(.updateAvailable(version: version))
-        if automaticallyInstalls { beginDownload() }
+    private func fail(_ message: String) {
+        installRequested = false
+        if case .unavailable = state { return }
+        state = .failed(message)
     }
 
-    func noteNoUpdate(aheadOfSelectedRelease: Bool = false) {
-        apply(.noUpdate)
-        if state == .upToDate, aheadOfSelectedRelease, selectedChannel == .stable {
-            state = .awaitingStableRelease
+    // MARK: SPUUpdaterDelegate
+
+    nonisolated func feedURLString(for _: SPUUpdater) -> String? {
+        MainActor.assumeIsolated { channel.feedURL }
+    }
+
+    nonisolated func updater(_: SPUUpdater, didFinishUpdateCycleFor _: SPUUpdateCheck, error _: (any Error)?) {
+        MainActor.assumeIsolated { recheckIfPending() }
+    }
+
+    // MARK: SPUUserDriver
+
+    func show(_: SPUUpdatePermissionRequest, reply: @escaping (SUUpdatePermissionResponse) -> Void) {
+        reply(SUUpdatePermissionResponse(
+            automaticUpdateChecks: defaults.bool(forKey: AppPreferences.Key.automaticallyCheckForUpdates),
+            sendSystemProfile: false
+        ))
+    }
+
+    func showUserInitiatedUpdateCheck(cancellation: @escaping () -> Void) {
+        if recheckPending { return cancellation() }
+        state = .checking
+    }
+
+    func showUpdateFound(with item: SUAppcastItem, state sparkle: SPUUserUpdateState,
+                         reply: @escaping (SPUUserUpdateChoice) -> Void) {
+        // Sparkle can resume an archive staged from another channel before it reads the selected feed.
+        if let staged = item.fileURL.flatMap(UpdateChannel.init(archive:)), staged != channel { recheckPending = true }
+        if recheckPending { return reply(sparkle.stage == .notDownloaded ? .dismiss : .skip) }
+        if item.isInformationOnlyUpdate {
+            reply(.dismiss)
+            return fail("This update cannot be installed from inside Agent Notch.")
         }
-    }
-
-    func noteFailure(_ message: String) {
-        foundReply = nil
-        installReply = nil
-        userRequestedInstall = false
-        apply(.failed(message))
-    }
-
-    func noteDownloadStarted() {
-        apply(.downloadStarted)
-    }
-
-    func noteDownloadProgress(_ percent: Double) {
-        apply(.downloadProgress(percent))
-    }
-
-    func noteReadyToInstall(
-        version: String? = nil,
-        install: @escaping (SPUUserUpdateChoice) -> Void
-    ) {
-        let shouldInstall = userRequestedInstall || automaticallyInstalls
-        if let version {
-            apply(.updateAvailable(version: version))
-        } else if !shouldInstall {
-            // Automatic installation was turned off during this download.
-            // Sparkle can install a prepared update on quit unless it is canceled.
-            install(.skip)
+        if sparkle.stage == .installing {
+            state = .ready(version: item.displayVersionString, reply: reply)
+            if autoInstall { install() }
             return
         }
-        installReply = install
-        apply(.downloadComplete)
-        if shouldInstall { self.install() }
+        offer(version: item.displayVersionString, reply: reply)
     }
 
-    func noteSessionEnded() {
-        foundReply = nil
-        installReply = nil
-        userRequestedInstall = false
-        apply(.sessionEnded)
+    /// Keep a manual offer available or start the download authorized by preferences.
+    func offer(version: String, reply: @escaping (SPUUserUpdateChoice) -> Void) {
+        state = .available(version: version, reply: reply)
+        if autoInstall { beginDownload() }
     }
 
-    private func apply(_ event: UpdateEvent) {
-        state = reduceUpdateState(state, event)
+    func showUpdateReleaseNotes(with _: SPUDownloadData) {}
+
+    func showUpdateReleaseNotesFailedToDownloadWithError(_: any Error) {}
+
+    /// "No update" is not always "latest": an update may exist but not fit this Mac.
+    func showUpdateNotFoundWithError(_ error: any Error, acknowledgement: @escaping () -> Void) {
+        let error = error as NSError
+        let reason = (error.userInfo[SPUNoUpdateFoundReasonKey] as? NSNumber).flatMap { SPUNoUpdateFoundReason(rawValue: $0.int32Value) }
+        switch reason {
+        case .onLatestVersion: state = .upToDate
+        case .onNewerThanLatestVersion: state = channel == .stable ? .aheadOfStable : .upToDate
+        default: fail(error.localizedRecoverySuggestion?.nonEmpty ?? error.localizedDescription)
+        }
+        acknowledgement()
+    }
+
+    func showUpdaterError(_ error: any Error, acknowledgement: @escaping () -> Void) {
+        fail(error.localizedDescription)
+        acknowledgement()
+    }
+
+    func showDownloadInitiated(cancellation: @escaping () -> Void) {
+        bytes = (0, 0)
+        cancelDownload = cancellation
+        if recheckPending { cancellation() }
+    }
+
+    func showDownloadDidReceiveExpectedContentLength(_ length: UInt64) {
+        bytes.expected = length
+    }
+
+    func showDownloadDidReceiveData(ofLength length: UInt64) {
+        bytes.received += length
+        guard bytes.expected > 0, case let .downloading(version, _) = state else { return }
+        state = .downloading(version: version, progress: min(1, Double(bytes.received) / Double(bytes.expected)))
+    }
+
+    func showDownloadDidStartExtractingUpdate() {
+        cancelDownload = nil
+    }
+
+    func showExtractionReceivedProgress(_: Double) {}
+
+    func showReady(toInstallAndRelaunch reply: @escaping (SPUUserUpdateChoice) -> Void) {
+        cancelDownload = nil
+        if recheckPending { return reply(.skip) }
+        guard installRequested || autoInstall else {
+            state = .idle
+            return reply(.skip)
+        }
+        state = .installing
+        reply(.install)
+    }
+
+    func showInstallingUpdate(withApplicationTerminated _: Bool, retryTerminatingApplication _: @escaping () -> Void) {}
+
+    func showUpdateInstalledAndRelaunched(_: Bool, acknowledgement: @escaping () -> Void) {
+        acknowledgement()
+    }
+
+    func showUpdateInFocus() {
+        presentStatus()
+    }
+
+    func dismissUpdateInstallation() {
+        cancelDownload = nil
+        installRequested = false
+        switch state {
+        case .checking, .available, .downloading, .ready, .installing: state = .idle
+        case .idle, .upToDate, .aheadOfStable, .failed, .unavailable: break
+        }
     }
 }

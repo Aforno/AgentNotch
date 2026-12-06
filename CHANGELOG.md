@@ -8,10 +8,25 @@ use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The hook relay is now a dumb pipe. It forwards the provider's stdin over one
+  socket (`agent.sock`) and prints the app's reply. Answers use the same
+  connection, and the separate `reply.sock` is gone. Hook mapping now lives
+  only in the app.
+- The codebase is about a third of its previous size. The models, store,
+  installer, updater, and UI are rewritten around discriminated unions:
+  `PromptKind`, `ReplyDecision`, `UpdateState`, and `OpenDestination`.
+- Session history moves to `sessions-v2.json`. Earlier history is not migrated.
 - Unsigned previews can be signed with a fixed self-signed certificate, so
   macOS keeps privacy permissions across in-app updates.
 - The nightly workflow removes the stale `nightly` release that only offered
   legacy ZIP builds while previews publish to `nightly-preview`.
+
+### Removed
+
+- The debug event simulator and gallery.
+- Third-party `AgentEvent` senders. The socket now accepts only the bundled
+  relay's format.
+
 
 ## [0.3.2] - 2026-11-25
 

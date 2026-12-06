@@ -1,245 +1,290 @@
+import ServiceManagement
 import SwiftUI
 
-struct SettingsView: View {
-    let runtime: AppRuntime
-    @Bindable var presentation: SettingsPresentation
-
-    @AppStorage(AppPreferences.Key.animationsEnabled) private var animationsEnabled = true
-    @AppStorage(AppPreferences.Key.displayPreference) private var displayPreference = DisplayPreference.primary.rawValue
-    @AppStorage(AppPreferences.Key.attentionNotificationsEnabled) private var attentionNotificationsEnabled = false
-    @AppStorage(AppPreferences.Key.attentionNotificationSoundEnabled) private var attentionNotificationSoundEnabled = false
-    @AppStorage(AppPreferences.Key.failureNotificationsEnabled) private var failureNotificationsEnabled = false
-    @AppStorage(AppPreferences.Key.historyRetentionDays) private var historyRetentionDays = 7
-    @AppStorage(AppPreferences.Key.notchEnabled) private var notchEnabled = true
-    @AppStorage(AppPreferences.Key.showVirtualNotch) private var showVirtualNotch = false
-    @AppStorage(AppPreferences.Key.automaticallyCheckForUpdates) private var automaticallyCheckForUpdates = true
-    @AppStorage(AppPreferences.Key.automaticallyInstallUpdates) private var automaticallyInstallUpdates = false
-    @AppStorage(AppPreferences.Key.updateChannel) private var updateChannel = UpdateChannel.stable.rawValue
-    @AppStorage(AppPreferences.Key.privacyModeEnabled) private var privacyModeEnabled = false
-    @AppStorage(AppPreferences.Key.answerFromNotchEnabled) private var answerFromNotchEnabled = false
-    @AppStorage(AppPreferences.Key.globalActivityShortcut) private var globalActivityShortcut = GlobalActivityShortcut.off.rawValue
-    #if DEBUG
-    @AppStorage(AppPreferences.Key.debugMode) private var debugMode = false
-    #endif
-    @State private var launchAtLogin = LaunchAtLoginService.isEnabled
-    @State private var launchError: String?
-    @State private var notificationError: String?
-    @State private var confirmsClearHistory = false
-
-    var body: some View {
-        VStack(spacing: 0) {
-            SettingsPaneSelector(selection: $presentation.pane)
-            NotchHairline()
-            selectedPane
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .foregroundStyle(NotchWindowPalette.primaryText)
-        .frame(minWidth: 520, idealWidth: 580, minHeight: 480, idealHeight: 560)
-        .deepBlackWindowSurface()
-        .onAppear {
-            launchAtLogin = LaunchAtLoginService.isEnabled
-            if historyRetentionDays != 3, historyRetentionDays != 7 {
-                historyRetentionDays = 7
-            }
-        }
-        .onChange(of: historyRetentionDays) { _, days in runtime.applyHistoryRetention(days: days) }
-        .onChange(of: automaticallyCheckForUpdates) { _, enabled in
-            runtime.updates.setAutomaticChecksEnabled(enabled)
-        }
-        .onChange(of: automaticallyInstallUpdates) { _, _ in
-            runtime.updates.automaticInstallationPreferenceDidChange()
-        }
-        .onChange(of: updateChannel) { _, _ in runtime.updates.channelDidChange() }
-        .onChange(of: displayPreference) { _, _ in runtime.refreshNotchSurface() }
-        .onChange(of: notchEnabled) { _, _ in runtime.refreshNotchSurface() }
-        .onChange(of: showVirtualNotch) { _, _ in runtime.refreshNotchSurface() }
-        .onChange(of: globalActivityShortcut) { _, value in runtime.updateGlobalShortcut(value) }
-        .onChange(of: answerFromNotchEnabled) { _, enabled in
-            runtime.applyAnswerFromNotchEnabled(enabled)
-        }
-        .onChange(of: privacyModeEnabled) { _, enabled in
-            runtime.applyPrivacyModeEnabled(enabled)
-        }
-        .confirmationDialog("Clear finished session history?", isPresented: $confirmsClearHistory) {
-            Button("Clear History", role: .destructive) { runtime.clearHistory() }
-        } message: {
-            Text("Active and waiting sessions will be kept.")
-        }
-    }
-
-    @ViewBuilder
-    private var selectedPane: some View {
-        switch presentation.pane {
-        case .general:
-            GeneralSettingsPane(
-                runtime: runtime,
-                launchAtLogin: launchBinding,
-                animationsEnabled: $animationsEnabled,
-                notchEnabled: $notchEnabled,
-                showVirtualNotch: $showVirtualNotch,
-                automaticallyCheckForUpdates: $automaticallyCheckForUpdates,
-                automaticallyInstallUpdates: $automaticallyInstallUpdates,
-                updateChannel: $updateChannel,
-                displayPreference: $displayPreference,
-                globalActivityShortcut: $globalActivityShortcut,
-                launchError: launchError
-            )
-        case .alertsPrivacy:
-            AlertsPrivacySettingsPane(
-                runtime: runtime,
-                notificationsEnabled: notificationBinding,
-                soundEnabled: $attentionNotificationSoundEnabled,
-                failureNotificationsEnabled: $failureNotificationsEnabled,
-                answerFromNotchEnabled: $answerFromNotchEnabled,
-                privacyModeEnabled: $privacyModeEnabled,
-                retentionDays: $historyRetentionDays,
-                notificationError: notificationError,
-                requestClearHistory: { confirmsClearHistory = true }
-            )
-        case .integrations:
-            IntegrationSettingsPane(runtime: runtime)
-        #if DEBUG
-        case .debug:
-            DebugSettingsPane(runtime: runtime, debugMode: debugModeBinding)
-        #endif
-        }
-    }
-
-    private var launchBinding: Binding<Bool> {
-        Binding(
-            get: { launchAtLogin },
-            set: { value in
-                do {
-                    try LaunchAtLoginService.setEnabled(value)
-                    launchAtLogin = LaunchAtLoginService.isEnabled
-                    launchError = nil
-                } catch {
-                    launchAtLogin = LaunchAtLoginService.isEnabled
-                    launchError = error.localizedDescription
-                }
-            }
-        )
-    }
-
-    private var notificationBinding: Binding<Bool> {
-        Binding(
-            get: { attentionNotificationsEnabled },
-            set: { enabled in
-                if !enabled {
-                    attentionNotificationsEnabled = false
-                    notificationError = nil
-                    return
-                }
-                Task { @MainActor in
-                    let granted = await runtime.notifications.setEnabled(true)
-                    attentionNotificationsEnabled = granted
-                    notificationError = granted
-                        ? nil
-                        : "Notifications are disabled in System Settings. The notch will still show attention states."
-                }
-            }
-        )
-    }
-
-    #if DEBUG
-    private var debugModeBinding: Binding<Bool> {
-        Binding(
-            get: { debugMode },
-            set: { enabled in
-                debugMode = enabled
-                if !enabled { runtime.simulator.reset() }
-            }
-        )
-    }
-    #endif
-}
-
-@Observable
-@MainActor
-final class SettingsPresentation {
-    var pane = SettingsPane.general
-}
-
 enum SettingsPane: String, CaseIterable, Identifiable {
-    case general
-    case alertsPrivacy
-    case integrations
-    #if DEBUG
-    case debug
-    #endif
+    case general, alerts, integrations
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .general: "General"
-        case .alertsPrivacy: "Alerts & Privacy"
+        case .alerts: "Alerts & Privacy"
         case .integrations: "Integrations"
-        #if DEBUG
-        case .debug: "Debug"
-        #endif
         }
     }
 
     var symbol: String {
         switch self {
         case .general: "gearshape"
-        case .alertsPrivacy: "bell.badge"
+        case .alerts: "bell.badge"
         case .integrations: "point.3.connected.trianglepath.dotted"
-        #if DEBUG
-        case .debug: "hammer"
-        #endif
         }
     }
 }
 
-private struct SettingsPaneSelector: View {
-    @Binding var selection: SettingsPane
+/// Settings: a tab strip over one scrolling pane. Preference changes are pushed to the runtime here.
+struct SettingsView: View {
+    @Bindable var runtime: AppRuntime
+
+    @AppStorage(AppPreferences.Key.notchEnabled) private var notchEnabled = true
+    @AppStorage(AppPreferences.Key.displayPreference) private var display = DisplayPreference.primary
+    @AppStorage(AppPreferences.Key.showVirtualNotch) private var virtualNotch = false
+    @AppStorage(AppPreferences.Key.animationsEnabled) private var animations = true
+    @AppStorage(AppPreferences.Key.globalActivityShortcut) private var shortcut = GlobalShortcutChoice.off
+    @AppStorage(AppPreferences.Key.attentionNotificationsEnabled) private var notifyAttention = false
+    @AppStorage(AppPreferences.Key.attentionNotificationSoundEnabled) private var notifySound = false
+    @AppStorage(AppPreferences.Key.failureNotificationsEnabled) private var notifyFailure = false
+    @AppStorage(AppPreferences.Key.answerFromNotchEnabled) private var answerFromNotch = false
+    @AppStorage(AppPreferences.Key.privacyModeEnabled) private var privacy = false
+    @AppStorage(AppPreferences.Key.historyRetentionDays) private var retentionDays = 7
+    @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
+    @State private var message: String?
+    @State private var confirmsClear = false
 
     var body: some View {
-        HStack(spacing: 4) {
-            ForEach(SettingsPane.allCases) { candidate in
-                Button {
-                    selection = candidate
-                } label: {
-                    Label(candidate.title, systemImage: candidate.symbol)
-                        .padding(.horizontal, 10)
-                        .frame(height: 26)
-                        .contentShape(Rectangle())
+        VStack(spacing: 0) {
+            HStack(spacing: 4) {
+                ForEach(SettingsPane.allCases) { pane in
+                    Button { runtime.settingsPane = pane } label: {
+                        Label(pane.title, systemImage: pane.symbol).padding(.horizontal, 10).frame(height: 26)
+                    }
+                    .buttonStyle(NotchButtonStyle(kind: runtime.settingsPane == pane ? .pill : .row(inset: 0)))
+                    .font(Fonts.control)
                 }
-                .buttonStyle(SettingsPaneTabStyle(isSelected: selection == candidate))
-                .accessibilityAddTraits(selection == candidate ? .isSelected : [])
+                Spacer()
             }
-            Spacer()
+            .padding(.horizontal, 20)
+            .padding(.vertical, 10)
+            Hairline()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 28) {
+                    HealthMessages(runtime: runtime)
+                    if let message { Notice(text: message, symbol: "exclamationmark.triangle.fill", color: Palette.attention) }
+                    switch runtime.settingsPane {
+                    case .general: general
+                    case .alerts: alerts
+                    case .integrations: IntegrationList(runtime: runtime, allowsRemove: true)
+                    }
+                }
+                .padding(20)
+            }
         }
-        .padding(.horizontal, NotchWindowMetrics.contentInset)
-        .padding(.vertical, 10)
-        .background(NotchWindowPalette.background)
+        .frame(minWidth: 520, minHeight: 480)
+        .windowSurface()
+        .onChange(of: notchEnabled) { runtime.panel?.refresh() }
+        .onChange(of: display) { runtime.panel?.refresh() }
+        .onChange(of: virtualNotch) { runtime.panel?.refresh() }
+        .onChange(of: shortcut) { runtime.shortcutChanged(shortcut) }
+        .onChange(of: answerFromNotch) { runtime.answerModeChanged() }
+        .onChange(of: privacy) { runtime.answerModeChanged() }
+        .onChange(of: retentionDays) { runtime.pruneHistory() }
+        .onChange(of: notifyAttention) {
+            guard notifyAttention else { return }
+            Task {
+                notifyAttention = await runtime.notifications.requestAuthorization()
+                message = notifyAttention ? nil : "Notifications are off in System Settings. The notch still shows attention."
+            }
+        }
+        .confirmationDialog("Clear finished session history?", isPresented: $confirmsClear) {
+            Button("Clear History", role: .destructive) { runtime.store.update { $0.removeAll { !$0.isActive } } }
+        } message: {
+            Text("Active and waiting sessions are kept.")
+        }
+    }
+
+    @ViewBuilder private var general: some View {
+        SettingsSection("Notch") {
+            Toggle("Show notch surface", isOn: $notchEnabled)
+            Picker("Show the notch on", selection: $display) {
+                ForEach(DisplayPreference.allCases) { Text($0.title).tag($0) }
+            }
+            Toggle("Virtual notch", isOn: $virtualNotch)
+                .settingsDetail("For displays without a camera housing.")
+            Toggle("Animate transitions", isOn: $animations)
+        }
+        SettingsSection("System") {
+            Toggle("Launch at login", isOn: Binding(get: { launchAtLogin }, set: { setLaunchAtLogin($0) }))
+            Picker("Global activity shortcut", selection: $shortcut) {
+                ForEach(GlobalShortcutChoice.allCases) { Text($0.title).tag($0) }
+            }
+            .settingsDetail("Opens Activity Center from any app.")
+        }
+        UpdateSection(updates: runtime.updates)
+        Button("Quit Agent Notch") { NSApp.terminate(nil) }.buttonStyle(.pill)
+    }
+
+    @ViewBuilder private var alerts: some View {
+        SettingsSection("Attention") {
+            Toggle("Attention notifications", isOn: $notifyAttention)
+                .settingsDetail("Post a macOS notification when an agent needs input.")
+            Toggle("Notification sound", isOn: $notifySound).disabled(!notifyAttention)
+            Toggle("Failure notifications", isOn: $notifyFailure)
+                .settingsDetail("Routine activity never notifies.")
+            Toggle("Answer from the notch", isOn: $answerFromNotch)
+                .settingsDetail("Show Deny and Allow on Codex and Claude prompts. Other providers stay observers.")
+        }
+        SettingsSection("Privacy") {
+            Toggle("Hide activity details", isOn: $privacy)
+                .settingsDetail("The notch shows only provider, project, and state; notifications only provider and state.")
+        }
+        SettingsSection("Local History") {
+            Picker("Keep finished sessions", selection: $retentionDays) {
+                Text("3 days").tag(3)
+                Text("7 days").tag(7)
+            }
+            HStack {
+                Button("Open Activity Center") { runtime.openActivityCenter() }.buttonStyle(.pill)
+                Button("Clear History…", role: .destructive) { confirmsClear = true }
+                    .buttonStyle(.destructive)
+                    .disabled(!runtime.store.sessions.contains { !$0.isActive })
+            }
+        }
+    }
+
+    private func setLaunchAtLogin(_ enabled: Bool) {
+        do {
+            try LaunchAtLoginService.setEnabled(enabled)
+            message = nil
+        } catch {
+            message = error.localizedDescription
+        }
+        launchAtLogin = LaunchAtLoginService.isEnabled
     }
 }
 
-/// Selected tabs keep their raised fill; unselected ones light up on hover so
-/// the tab strip answers the pointer like the rest of the app.
-private struct SettingsPaneTabStyle: ButtonStyle {
-    let isSelected: Bool
+/// A titled group of controls. Toggles render as trailing switches, pickers as trailing menus.
+struct SettingsSection<Content: View>: View {
+    let title: String
+    @ViewBuilder let content: Content
 
+    init(_ title: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SectionLabel(title: title)
+            content
+        }
+        .font(Fonts.label)
+        .toggleStyle(TrailingSwitch())
+        .pickerStyle(.menu)
+        .tint(Palette.active)
+    }
+}
+
+private struct TrailingSwitch: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
-        NotchHoverSurface(
-            isPressed: configuration.isPressed,
-            rest: isSelected ? NotchWindowPalette.raisedStrong : .clear,
-            hover: isSelected ? NotchWindowPalette.raisedPressed : NotchWindowPalette.hover,
-            pressed: NotchWindowPalette.raisedPressed
-        ) { fill in
-            configuration.label
-                .font(NotchWindowFont.control)
-                .foregroundStyle(isSelected ? NotchWindowPalette.primaryText : NotchWindowPalette.secondaryText)
-                .background(
-                    fill,
-                    in: RoundedRectangle(
-                        cornerRadius: NotchWindowMetrics.controlRadius,
-                        style: .continuous
-                    )
-                )
+        HStack {
+            configuration.label.frame(maxWidth: .infinity, alignment: .leading)
+            Toggle("", isOn: configuration.$isOn).toggleStyle(.switch).controlSize(.small).labelsHidden()
+        }
+    }
+}
+
+/// Status of the bundled updater, with the one action that moves it forward.
+private struct UpdateSection: View {
+    let updates: UpdateService
+    @AppStorage(AppPreferences.Key.automaticallyCheckForUpdates) private var autoCheck = true
+    @AppStorage(AppPreferences.Key.automaticallyInstallUpdates) private var autoInstall = false
+    @AppStorage(AppPreferences.Key.updateChannel) private var channel = UpdateChannel.stable
+
+    var body: some View {
+        SettingsSection("Updates") {
+            if case let .unavailable(reason) = updates.state {
+                version(reason) { link("View Downloads", updates.channel.releasePage) }
+            } else {
+                Toggle("Check automatically", isOn: $autoCheck)
+                Toggle("Install automatically", isOn: $autoInstall).disabled(!autoCheck)
+                    .settingsDetail("Download updates and relaunch Agent Notch when they're ready.")
+                if updates.channel == .preview {
+                    LabeledContent("Release channel", value: UpdateChannel.preview.title)
+                } else {
+                    Picker("Release channel", selection: $channel) {
+                        ForEach(UpdateChannel.selectable) { Text($0.title).tag($0) }
+                    }
+                    .settingsDetail("Nightly builds track main and may be unstable.")
+                }
+                version(detail) { action }
+            }
+        }
+        .onChange(of: autoCheck) { updates.preferencesChanged() }
+        .onChange(of: autoInstall) { updates.preferencesChanged() }
+        .onChange(of: channel) { updates.channelChanged() }
+    }
+
+    private var detail: String? {
+        switch updates.state {
+        case .aheadOfStable: "This build is newer than the latest stable release. Your next update will be from Stable."
+        case let .failed(message): message
+        default: nil
+        }
+    }
+
+    @ViewBuilder private var action: some View {
+        switch updates.state {
+        case .idle, .unavailable: Button("Check for Updates") { updates.check() }.buttonStyle(.pill)
+        case .failed: Button("Retry") { updates.check() }.buttonStyle(.pill)
+        case .checking: ProgressView().controlSize(.small)
+        case .upToDate: Label("Up to date", systemImage: "checkmark.circle.fill").foregroundStyle(Palette.success)
+        case .aheadOfStable: link("Download latest stable", UpdateChannel.stable.releasePage)
+        case let .available(version, _): Button("Install \(version)") { updates.download() }.buttonStyle(.prominent)
+        case let .downloading(_, progress): ProgressView(value: progress).frame(width: 72).controlSize(.small)
+        case .ready: Button("Restart to Update") { updates.install() }.buttonStyle(.prominent)
+        case .installing: ProgressView().controlSize(.small)
+        }
+    }
+
+    private func version(_ detail: String?, @ViewBuilder control: () -> some View) -> some View {
+        HStack {
+            Text("Version \(updates.currentVersion)").settingsDetail(detail).frame(maxWidth: .infinity, alignment: .leading)
+            control().font(Fonts.control)
+        }
+    }
+
+    @ViewBuilder private func link(_ title: String, _ url: URL?) -> some View {
+        if let url { Link(title, destination: url).buttonStyle(.pill) }
+    }
+}
+
+/// Server and history problems, shown on top of Setup and Settings. Nothing while healthy.
+struct HealthMessages: View {
+    let runtime: AppRuntime
+
+    var body: some View {
+        if let error = runtime.serverError {
+            Notice(text: "Local event relay unavailable: \(error)", symbol: "network.slash", color: Palette.failure)
+        }
+        if let notice = runtime.historyNotice {
+            Notice(text: notice, symbol: "externaldrive.badge.checkmark", color: Palette.attention)
+        }
+    }
+}
+
+struct Notice: View {
+    let text: String
+    let symbol: String
+    let color: Color
+
+    var body: some View {
+        Label(text, systemImage: symbol)
+            .font(Fonts.caption)
+            .foregroundStyle(color)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+    }
+}
+
+extension View {
+    /// Adds a muted explanation under a control's title.
+    func settingsDetail(_ detail: String?) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            self
+            if let detail {
+                Text(detail).font(Fonts.caption).foregroundStyle(Palette.secondaryText).fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 }

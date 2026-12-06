@@ -1,5 +1,4 @@
 import AppKit
-import Foundation
 
 struct DisplayGeometry: Equatable {
     let screenFrame: CGRect
@@ -54,6 +53,11 @@ enum DisplayPreference: String, CaseIterable, Identifiable {
     case pointer
 
     var id: String { rawValue }
+
+    static var current: Self {
+        Self(rawValue: UserDefaults.standard.string(forKey: AppPreferences.Key.displayPreference) ?? "") ?? .primary
+    }
+
     var title: String {
         switch self {
         case .primary: "Primary display"
@@ -65,17 +69,15 @@ enum DisplayPreference: String, CaseIterable, Identifiable {
 
 enum DisplayResolver {
     static func preferredScreen() -> NSScreen? {
-        let raw = UserDefaults.standard.string(forKey: AppPreferences.Key.displayPreference)
-            ?? DisplayPreference.primary.rawValue
-        switch raw {
-        case DisplayPreference.pointer.rawValue:
+        switch DisplayPreference.current {
+        case .pointer:
             let location = NSEvent.mouseLocation
             return NSScreen.screens.first { $0.frame.contains(location) } ?? NSScreen.main
-        case DisplayPreference.notch.rawValue:
+        case .notch:
             return NSScreen.screens.first { DisplayGeometry.detect(on: $0).hasPhysicalNotch }
                 ?? NSScreen.screens.first
                 ?? NSScreen.main
-        default:
+        case .primary:
             return NSScreen.screens.first ?? NSScreen.main
         }
     }

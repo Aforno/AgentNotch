@@ -1,9 +1,10 @@
 import Foundation
 
+/// UserDefaults keys and their first-launch values.
 enum AppPreferences {
     enum Key {
         static let activityDateFilter = "activityDateFilter"
-        static let activityGroupingMode = "activityGroupingMode"
+        static let activityGrouped = "activityGrouped"
         static let activityProjectFilter = "activityProjectFilter"
         static let activityProviderFilter = "activityProviderFilter"
         static let activityStatusFilter = "activityStatusFilter"
@@ -13,7 +14,6 @@ enum AppPreferences {
         static let attentionNotificationsEnabled = "attentionNotificationsEnabled"
         static let automaticallyCheckForUpdates = "automaticallyCheckForUpdates"
         static let automaticallyInstallUpdates = "automaticallyInstallUpdates"
-        static let debugMode = "debugMode"
         static let displayPreference = "displayPreference"
         static let failureNotificationsEnabled = "failureNotificationsEnabled"
         static let globalActivityShortcut = "globalActivityShortcut"
@@ -25,35 +25,17 @@ enum AppPreferences {
         static let updateChannel = "updateChannel"
     }
 
-    static var registeredDefaults: [String: Any] {
-        var values: [String: Any] = [
-            Key.animationsEnabled: true,
-            Key.answerFromNotchEnabled: false,
-            Key.attentionNotificationSoundEnabled: false,
-            Key.attentionNotificationsEnabled: false,
-            Key.automaticallyCheckForUpdates: true,
-            Key.automaticallyInstallUpdates: false,
-            Key.displayPreference: DisplayPreference.primary.rawValue,
-            Key.failureNotificationsEnabled: false,
-            Key.globalActivityShortcut: GlobalActivityShortcut.off.rawValue,
-            Key.hasCompletedOnboarding: false,
-            Key.historyRetentionDays: SessionHistoryPolicy.maximumCompletedSessionRetentionDays,
-            Key.notchEnabled: true,
-            Key.privacyModeEnabled: false,
-            Key.showVirtualNotch: false,
-            Key.updateChannel: UpdateChannel.stable.rawValue,
-        ]
-        #if DEBUG
-        values[Key.debugMode] = false
-        #endif
-        return values
-    }
-
+    /// Only non-false defaults need registering.
     static func registerDefaults() {
-        UserDefaults.standard.register(defaults: registeredDefaults)
-        // Older builds offered a 30-day Activity Center filter; it became 7 days.
-        if UserDefaults.standard.string(forKey: Key.activityDateFilter) == "thirtyDays" {
-            UserDefaults.standard.set(ActivityDateFilter.sevenDays.rawValue, forKey: Key.activityDateFilter)
+        for key in [Key.activityProjectFilter, Key.activityProviderFilter] where UserDefaults.standard.string(forKey: key) == "all" {
+            UserDefaults.standard.removeObject(forKey: key)
         }
+        UserDefaults.standard.register(defaults: [
+            Key.activityGrouped: true,
+            Key.animationsEnabled: true,
+            Key.automaticallyCheckForUpdates: true,
+            Key.historyRetentionDays: 7,
+            Key.notchEnabled: true,
+        ])
     }
 }

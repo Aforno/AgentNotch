@@ -1,0 +1,148 @@
+import AgentsNotchCore
+import Foundation
+import Testing
+@testable import AgentsNotch
+
+private let home = FileManager.default.temporaryDirectory.appendingPathComponent("mapper-\(UUID().uuidString)")
+
+private func intake(_ json: String, provider: String? = "claude-code", answer: Bool = false) -> HookIntake? {
+    HookMapper.intake(HookRequest(provider: provider, event: nil, answer: answer, parentPID: 0, environment: [:],
+                                  payload: Data(json.utf8)), home: home)
+}
+
+private func object(_ data: Data) -> [String: Any]? {
+    (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["hookSpecificOutput"] as? [String: Any]
+}
+
+struct HookMapperTests {
+    @Test func claudeToolUseRunsAndStopCompletes() throws {
+        let tool = try #require(intake(#"{"hook_event_name":"PreToolUse","session_id":"s","tool_name":"Bash","tool_input":{"command":"ls"}}"#))
+        #expect(tool.events.first?.sessionId == "claude-code:s")
+        #expect(tool.events.first?.state == .executingTool)
+        let stop = try #require(intake(#"{"hook_event_name":"Stop","session_id":"s","last_assistant_message":"Done."}"#))
+        #expect(stop.events.first?.state == .completed)
+        #expect(stop.events.first?.activity == "Done.")
+    }
+
+    @Test func promptSetsTheTaskTitle() throws {
+        let prompt = try #require(intake(#"{"hook_event_name":"UserPromptSubmit","session_id":"s","prompt":"Fix the login bug"}"#))
+        #expect(prompt.events.first?.state == .thinking)
+        #expect(prompt.events.first?.task == "Fix the login bug")
+    }
+
+    @Test func subagentsNestUnderTheirParent() throws {
+        let start = try #require(intake(#"{"hook_event_name":"SubagentStart","session_id":"s","agent_id":"a1","agent_type":"reviewer"}"#))
+        #expect(start.events.first?.sessionId == "claude-code:s:a1")
+        #expect(start.events.first?.parentSessionId == "claude-code:s")
+    }
+
+    @Test func unknownPayloadsAreDropped() {
+        #expect(intake(#"{"hook_event_name":"Stop"}"#) == nil)
+        #expect(intake("not json") == nil)
+        #expect(intake(#"{"hook_event_name":"Stop","session_id":"s"}"#, provider: "nope") == nil)
+    }
+
+    @Test func permissionRequestHoldsOnlyInAnswerMode() throws {
+        let json = #"{"hook_event_name":"PermissionRequest","session_id":"s","tool_name":"Bash","tool_input":{"command":"rm -rf build"}}"#
+        #expect(try #require(intake(json)).prompt == nil)
+        let held = try #require(intake(json, answer: true))
+        let prompt = try #require(held.prompt)
+        #expect(prompt.kind == .permission(detail: "rm -rf build"))
+        #expect(held.events.first?.pendingReply == prompt)
+    }
+
+    @Test func askUserQuestionBecomesQuestions() throws {
+        let json = #"""
+        {"hook_event_name":"PreToolUse","session_id":"s","tool_name":"AskUserQuestion","tool_input":{"questions":[
+          {"question":"Which DB?","header":"DB","multiSelect":false,"options":[{"label":"Postgres"},{"label":"SQLite"}]}]}}
+        """#
+        let held = try #require(intake(json, answer: true))
+        guard case let .questions(questions)? = held.prompt?.kind else { Issue.record("no questions"); return }
+        #expect(questions.map(\.text) == ["Which DB?"])
+        #expect(questions[0].options.map(\.label) == ["Postgres", "SQLite"])
+
+        let answered = try #require(object(HookMapper.output(for: .answers(["Which DB?": ["SQLite"]]),
+                                                             provider: .claudeCode, payload: held.payload)))
+        #expect(answered["permissionDecision"] as? String == "allow")
+        #expect((answered["updatedInput"] as? [String: Any])?["answers"] as? [String: String] == ["Which DB?": "SQLite"])
+
+        let invented = try #require(object(HookMapper.output(for: .answers(["Which DB?": ["Oracle"]]),
+                                                             provider: .claudeCode, payload: held.payload)))
+        #expect(invented["permissionDecision"] as? String == "deny")
+    }
+
+    @Test func permissionDecisionsSerialize() throws {
+        let held = try #require(intake(#"{"hook_event_name":"PermissionRequest","session_id":"s","tool_name":"Bash"}"#, answer: true))
+        let allow = try #require(object(HookMapper.output(for: .allow, provider: .claudeCode, payload: held.payload)))
+        #expect((allow["decision"] as? [String: String])?["behavior"] == "allow")
+        let deny = try #require(object(HookMapper.output(for: .deny, provider: .claudeCode, payload: held.payload)))
+        #expect((deny["decision"] as? [String: String])?["behavior"] == "deny")
+    }
+
+    @Test func passiveResponsesMatchEachProvider() {
+        #expect(HookRequest.passiveResponse(provider: "claude-code", event: "Stop").isEmpty)
+        #expect(HookRequest.passiveResponse(provider: "antigravity", event: "stop") == Data("{\"decision\":\"stop\"}\n".utf8))
+        #expect(HookRequest.passiveResponse(provider: "codex", event: "Stop") == Data("{}\n".utf8))
+    }
+
+    @Test func relayKeepsOnlyProviderOwnedSessionLinks() throws {
+        for (link, allowed) in [("https://claude.ai/chat/s", true), ("https://claude.ai.example.org/chat/s", false),
+                                ("http://claude.ai/chat/s", false)] {
+            let request = HookRequest(provider: "claude-code", event: "SessionStart", answer: false, parentPID: 0,
+                                      environment: ["AGENTS_NOTCH_APPLICATION_URL": link], payload: Data(#"{"session_id":"s"}"#.utf8))
+            let event = try #require(HookMapper.intake(request, home: home)?.events.first)
+            let session = AgentSession(event: event)
+            #expect(session.applicationURL?.absoluteString == (allowed ? link : nil))
+            if allowed { #expect(OpenDestination.all(for: session).first == .session(try #require(URL(string: link)))) }
+        }
+    }
+
+    @Test func grokReadsWorkflowOnRestoreAndLeavesANewPromptActive() throws {
+        let fixture = home.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: fixture) }
+        let run = fixture.appendingPathComponent(".grok/sessions/%2Fproject/s/workflows/run")
+        try FileManager.default.createDirectory(at: run, withIntermediateDirectories: true)
+        let state = run.appendingPathComponent("state.json")
+        try Data(#"{"state":{"run_id":"run","name":"Review","status":"running"}}"#.utf8).write(to: state)
+        var saved = AgentSession(event: AgentEvent(sessionId: "grok:s", provider: .grok, state: .running, activity: "", cwd: "/project"))
+        saved.markUnknown()
+        saved.restoreWorkflow(try #require(ProviderContext.restoredWorkflow(for: saved, home: fixture)))
+        #expect(saved.state == .running)
+        #expect(saved.workflows.first?.id == "run")
+
+        try Data(#"{"state":{"run_id":"run","name":"Review","status":"completed"}}"#.utf8).write(to: state)
+        let json = #"{"session_id":"s","cwd":"/project","prompt":"Next task"}"#
+        let request = HookRequest(provider: "grok", event: "UserPromptSubmit", answer: false, parentPID: 0,
+                                  environment: [:], payload: Data(json.utf8))
+        let mapped = try #require(HookMapper.intake(request, home: fixture))
+        #expect(mapped.events.map(\.state) == [.thinking])
+    }
+
+    @Test func grokSubagentStopLeavesTheParentWorkflowRunning() throws {
+        let fixture = home.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: fixture) }
+        let run = fixture.appendingPathComponent(".grok/sessions/%2Fproject/s/workflows/run")
+        try FileManager.default.createDirectory(at: run, withIntermediateDirectories: true)
+        try Data(#"{"state":{"run_id":"run","name":"Review","status":"running"}}"#.utf8).write(to: run.appendingPathComponent("state.json"))
+        func intake(_ event: String, _ json: String) throws -> HookIntake {
+            try #require(HookMapper.intake(HookRequest(provider: "grok", event: event, answer: false, parentPID: 0,
+                                                       environment: [:], payload: Data(json.utf8)), home: fixture))
+        }
+
+        let nested = try intake("Stop", #"{"session_id":"s","cwd":"/project","agent_type":"reviewer"}"#)
+        #expect(nested.events.map(\.state) == [.running])
+        let parent = try intake("Stop", #"{"session_id":"s","cwd":"/project"}"#)
+        #expect(parent.events.map(\.state) == [.completed, .completed])
+    }
+
+    @Test func grokCompatibilityCallbackResumesWithAnEmptyNativeConfig() throws {
+        let fixture = home.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: fixture) }
+        let url = AgentProvider.grok.hooksURL(home: fixture)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(#"{"hooks":{}}"#.utf8).write(to: url)
+        let request = HookRequest(provider: "claude-code", event: "Stop", answer: false, parentPID: 0,
+                                  environment: ["GROK_HOOK_EVENT": "Stop"], payload: Data(#"{"session_id":"s"}"#.utf8))
+        #expect(HookMapper.intake(request, home: fixture)?.provider == .grok)
+    }
+}

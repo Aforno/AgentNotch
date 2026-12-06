@@ -107,13 +107,6 @@ if [[ "$HOOK_FILE_DESCRIPTION" != *arm64* ]]; then
   exit 1
 fi
 
-# Do not use grep -q here: under pipefail it exits before strings finishes,
-# strings receives SIGPIPE (141), and the condition incorrectly fails open.
-if strings "$APP_BINARY" | grep -F 'Enable debug simulator' >/dev/null; then
-  echo "release app contains debug-only simulator UI" >&2
-  exit 1
-fi
-
 codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
 
 SIGNING_DETAILS="$(codesign --display --verbose=2 "$APP_BUNDLE" 2>&1)"

@@ -1,23 +1,16 @@
 # UI guidelines
 
-Shared look lives in `NotchWindowStyle.swift`: opaque near-black surfaces,
-hairline separators, raised fills, a white-opacity text ladder, small 8-10
-point radii, and state colors from `agentStateColor(for:)`. Do not use
-`.black` font weights. Settings, Activity Center, and onboarding share that
-look. Settings rows are title plus detail, switch toggles, and compact dark
-pills.
+Shared look lives in `Theme.swift`: true black surfaces, hairline separators,
+raised white-opacity fills, a four-step white text ladder (`Palette`), one type
+scale (`Fonts`), and state colours from `AgentState.color`. Do not use `.black`
+font weights. Settings, Activity Center, and onboarding share that look.
+Settings rows are a title plus detail, with switches and menus trailing.
 
-Every clickable surface answers the pointer. Styles route their rest, hover,
-and press fills through `NotchHoverSurface`; deep-black window controls take
-theirs from `NotchControlFill` and draw with `notchControlSurface(fill:)`.
-Floating panels cannot blend into black, so they use the opaque `floating`
-palette entries instead of the white-opacity ladder. A disabled row dims once,
-at the row, one rung down the text ladder.
-
-Surfaces that hide their scroll indicators mark content with
-`notchScrollContent()` and the scroll view with `notchScrollEdgeFade()`, so a
-faded edge is the cue that more remains. A surface whose height is capped must
-scroll: no control may be clipped out of reach.
+Every clickable surface answers the pointer through `NotchButtonStyle` (`.row`,
+`.glyph`, `.pill`, `.prominent`, `.destructive`). A surface whose height is
+capped must scroll: no control may be clipped out of reach. Notch panes measure
+their content with `ScrollingPane`, so the island grows to fit and scrolls past
+its cap.
 
 ## Notch presentation
 

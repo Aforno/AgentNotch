@@ -20,7 +20,7 @@ may be asked to upgrade before a report is investigated.
 ## System and scope
 
 Agent Notch is a local macOS app. In scope are the SwiftUI/AppKit app, the
-`AgentsNotchCore` protocol and reducer, the bundled hook relay, provider
+hook wire format, the session reducer, the bundled hook relay, provider
 configuration installation and removal, local persistence, release scripts,
 and GitHub Actions workflows.
 
@@ -37,8 +37,9 @@ It modifies only its own entries in supported provider hook configuration.
 - Existing provider configuration and plugins belong to the user and must be
   preserved across install, refresh, and removal.
 - Provider hooks are observers unless the user enables Answer from the notch.
-  When enabled, the app starts `~/.agentnotch/reply.sock` with mode `0600` and
-  accepts grant or deny decisions for waiting tools. Same-user processes can
+  When enabled, the app holds the relay's connection on
+  `~/.agentnotch/agent.sock` (mode `0600`) and writes grant or deny decisions
+  for waiting tools. Same-user processes can
   connect. The app never grants automatically, and Privacy mode disables all
   answers. If no answer arrives within 120 seconds, the provider shows its own
   prompt.

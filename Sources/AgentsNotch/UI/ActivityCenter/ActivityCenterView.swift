@@ -1,261 +1,297 @@
-import AgentsNotchCore
 import SwiftUI
 
+/// Browsable history: filters and a session list on the left, the selected session on the right.
 struct ActivityCenterView: View {
     let runtime: AppRuntime
 
+    @AppStorage(AppPreferences.Key.activityProviderFilter) private var providerFilter = ""
+    @AppStorage(AppPreferences.Key.activityStatusFilter) private var statusFilter = StatusFilter.all
+    @AppStorage(AppPreferences.Key.activityProjectFilter) private var projectFilter = ""
+    @AppStorage(AppPreferences.Key.activityDateFilter) private var dateFilter = DateFilter.all
+    @AppStorage(AppPreferences.Key.activityGrouped) private var grouped = true
+    @State private var search = ""
     @State private var selection: String?
-    @State private var searchText = ""
-    // Filter dimensions are the supported set. Do not add another filter
-    // axis here; Activity Center is a second surface on a notch product.
-    @AppStorage(AppPreferences.Key.activityProviderFilter) private var providerFilter = "all"
-    @AppStorage(AppPreferences.Key.activityStatusFilter) private var statusFilter = ActivityStatusFilter.all
-    @AppStorage(AppPreferences.Key.activityProjectFilter) private var projectFilter = "all"
-    @AppStorage(AppPreferences.Key.activityDateFilter) private var dateFilter = ActivityDateFilter.all
-    @AppStorage(AppPreferences.Key.activityGroupingMode) private var groupingMode = ActivityGroupingMode.grouped
-    @State private var confirmsClearHistory = false
-    @State private var projection = ActivityCenterProjection()
-    @State private var searchTask: Task<Void, Never>?
-    @State private var expandedGroupIDs = Set<String>()
-    @State private var handledSearchRequest: UInt64 = 0
-    @FocusState private var isSearchFocused: Bool
-    @FocusState private var isSessionListFocused: Bool
+    @State private var expanded = Set<String>()
+    @State private var confirmsClear = false
+    @FocusState private var searchFocused: Bool
+
+    private var store: SessionStore { runtime.store }
+
+    private var query: ActivityQuery {
+        ActivityQuery(search: search, provider: AgentProvider(rawValue: providerFilter), status: statusFilter,
+                      project: projectFilter.nonEmpty, date: dateFilter)
+    }
+
+    private var sections: [ProjectSection] { query.sections(store.userGroups) }
+
+    /// Sidebar rows in display order, as (session, indented).
+    private var rows: [(session: AgentSession, indented: Bool)] {
+        guard grouped else {
+            return sections.flatMap(\.groups).flatMap { group in group.members.filter { query.matches($0, in: group) } }
+                .sorted { $0.updatedAt > $1.updatedAt }.map { ($0, false) }
+        }
+        return sections.flatMap(\.groups).flatMap { group in
+            [(group.root, false)] + (isExpanded(group) ? group.members.dropFirst().map { ($0, true) } : [])
+        }
+    }
+
+    private var selectedSession: AgentSession? { rows.first { $0.session.id == selection }?.session }
 
     var body: some View {
         VStack(spacing: 0) {
-            ActivityCenterHeader(
-                sessionCount: projection.sessionCount,
-                activeCount: projection.activeCount,
-                attentionCount: projection.attentionCount,
-                statusFilter: $statusFilter,
-                groupingMode: $groupingMode,
-                canClearHistory: projection.hasRecentSessions,
-                requestClearHistory: { confirmsClearHistory = true }
-            )
-
-            NotchHairline()
-
+            header
+            Hairline()
             HStack(spacing: 0) {
-                sidebar
-                    .frame(minWidth: 280, idealWidth: 320, maxWidth: 420)
-                    // Arrow / return / delete need the column to take focus.
-                    // The default ring is a blue rectangle around the sidebar.
-                    .focusable()
-                    .focused($isSessionListFocused)
-                    .focusEffectDisabled()
-
-                Rectangle()
-                    .fill(NotchWindowPalette.hairline)
-                    .frame(width: 0.6)
-
-                detail
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                sidebar.frame(minWidth: 280, idealWidth: 320, maxWidth: 420)
+                Rectangle().fill(Palette.hairline).frame(width: 0.6)
+                Group {
+                    if let session = selectedSession {
+                        ActivityDetailView(session: session, store: store) { reveal($0) }
+                    } else {
+                        Text("Select a session").font(Fonts.title).foregroundStyle(Palette.secondaryText)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .foregroundStyle(NotchWindowPalette.primaryText)
         .frame(minWidth: 760, minHeight: 500)
-        .deepBlackWindowSurface()
-        .confirmationDialog(
-            "Clear finished session history?",
-            isPresented: $confirmsClearHistory
-        ) {
-            Button("Clear History", role: .destructive) { runtime.clearHistory() }
+        .windowSurface()
+        .confirmationDialog("Clear finished session history?", isPresented: $confirmsClear) {
+            Button("Clear History", role: .destructive) { store.update { $0.removeAll { !$0.isActive } } }
         } message: {
-            Text("Active and waiting sessions will be kept.")
+            Text("Active and waiting sessions are kept.")
         }
         .onAppear {
-            refreshProjection()
-            synchronizeSelection()
-            handleSearchRequest()
+            searchFocused = runtime.searchRequest > 0
+            revealRequested()
         }
-        .onDisappear { searchTask?.cancel() }
-        .onChange(of: runtime.activity.historyRevision) { _, _ in
-            refreshProjection()
-            synchronizeSelection()
+        .onChange(of: rows.map(\.session.id), initial: true) {
+            if selectedSession == nil { selection = rows.first?.session.id }
         }
-        .onChange(of: [providerFilter, statusFilter.rawValue, projectFilter, dateFilter.rawValue]) { _, _ in
-            refreshProjection()
-            synchronizeSelection()
+        .onChange(of: runtime.requestedSession) { revealRequested() }
+        .onChange(of: runtime.searchRequest) { searchFocused = true }
+        .onMoveCommand { direction in
+            let ids = rows.map(\.session.id)
+            guard !ids.isEmpty, direction == .up || direction == .down else { return }
+            let index = selection.flatMap(ids.firstIndex) ?? -1
+            selection = ids[min(max(index + (direction == .down ? 1 : -1), 0), ids.count - 1)]
         }
-        .onChange(of: groupingMode) { _, _ in synchronizeSelection() }
-        .onChange(of: searchText) { _, _ in scheduleSearchRefresh() }
-        .onChange(of: projection.filteredSessionIDs) { _, _ in synchronizeSelection() }
-        .onChange(of: runtime.requestedSessionID) { _, requested in
-            guard let requested else { return }
-            revealAndSelect(requested)
-            runtime.consumeRequestedSession(requested)
+        .onDeleteCommand {
+            guard let session = selectedSession, !session.isActive else { return }
+            store.update { $0.removeAll { $0.id == session.id } }
         }
-        .onChange(of: runtime.activitySearchRequest) { _, _ in
-            handleSearchRequest()
-        }
-        .onMoveCommand(perform: moveSelection)
-        .onDeleteCommand(perform: removeSelectedSession)
         .onKeyPress(.return) {
-            guard !isSearchFocused else { return .ignored }
-            openSelectedSession()
+            guard !searchFocused, let session = selectedSession else { return .ignored }
+            OpenDestination.all(for: session).first?.open()
             return .handled
         }
     }
 
+    private var header: some View {
+        let context = store.userGroups.flatMap { group in group.members.filter { query.matchesContext($0, in: group) } }
+        return HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Activity").font(Fonts.display)
+                Text("\(store.visibleSessions.count) sessions on this Mac").font(Fonts.footnote).foregroundStyle(Palette.secondaryText)
+            }
+            Spacer()
+            metric(.active, count: context.count(where: \.isActive), color: Palette.active)
+            metric(.attention, count: context.count { $0.state == .waitingForUser }, color: Palette.attention)
+            Menu {
+                Toggle("Group by project", isOn: $grouped)
+                Button("Clear Finished History…", role: .destructive) { confirmsClear = true }
+            } label: {
+                Image(systemName: "ellipsis")
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
+    }
+
+    /// A count that doubles as a status filter toggle.
+    private func metric(_ filter: StatusFilter, count: Int, color: Color) -> some View {
+        let selected = statusFilter == filter
+        return Button { statusFilter = selected ? .all : filter } label: {
+            HStack(spacing: 7) {
+                Circle().fill(count > 0 ? color : Palette.quaternaryText).frame(width: 6, height: 6)
+                Text(filter.title).font(Fonts.caption)
+                Text("\(count)").font(Fonts.counter).monospacedDigit()
+            }
+            .padding(.horizontal, 9)
+            .frame(height: 24)
+            .background(selected ? color.opacity(0.2) : Palette.raised, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
     private var sidebar: some View {
-        ActivityCenterSidebar(
-            projection: projection,
-            searchText: $searchText,
-            providerFilter: $providerFilter,
-            statusFilter: $statusFilter,
-            projectFilter: $projectFilter,
-            dateFilter: $dateFilter,
-            groupingMode: groupingMode,
-            selection: selection,
-            expandedGroupIDs: expandedGroupIDs,
-            isSearchFocused: $isSearchFocused,
-            onSelect: { sessionID in
-                selection = sessionID
-                isSearchFocused = false
-                isSessionListFocused = true
-            },
-            onToggleGroup: toggleGroup,
-            onOpen: { runtime.open($0, action: $1) },
-            onRemove: { runtime.activity.removeSession(id: $0) }
-        )
-    }
-
-    @ViewBuilder
-    private var detail: some View {
-        if let session = selectedSession {
-            ActivitySessionDetailView(
-                session: session,
-                parent: projection.parent(of: session),
-                children: projection.children(of: session.id),
-                onOpen: { runtime.open(session, action: $0) },
-                onOpenFile: runtime.openFile,
-                onSelectSession: { revealAndSelect($0) }
-            )
-        } else {
-            ActivityCenterEmptyDetail()
-        }
-    }
-
-    private var selectedSession: AgentSession? {
-        guard let selection else { return nil }
-        return projection.session(id: selection)
-    }
-
-    private var visibleSessionIDs: [String] {
-        guard groupingMode == .grouped else { return projection.filteredSessions.map(\.id) }
-        return projection.projectGroups.flatMap { project in
-            project.groups.flatMap { group in
-                [group.root.id] + (expandedGroupIDs.contains(group.id) ? group.children.map(\.id) : [])
+        VStack(spacing: 0) {
+            HStack(spacing: 7) {
+                Image(systemName: "magnifyingglass").foregroundStyle(Palette.tertiaryText)
+                TextField("Search sessions", text: $search).textFieldStyle(.plain).focused($searchFocused)
+                filterMenu
+            }
+            .font(Fonts.bodyEmphasis)
+            .padding(.horizontal, 9)
+            .frame(height: 32)
+            .background(Palette.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .padding(12)
+            Hairline()
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        if grouped {
+                            ForEach(sections) { section in
+                                Label(section.title, systemImage: "folder")
+                                    .font(Fonts.footnote)
+                                    .foregroundStyle(Palette.tertiaryText)
+                                    .padding(EdgeInsets(top: 8, leading: 10, bottom: 4, trailing: 10))
+                                ForEach(section.groups) { group in
+                                    row(group.root, group: group)
+                                    if isExpanded(group) { ForEach(group.members.dropFirst()) { row($0) } }
+                                }
+                            }
+                        } else {
+                            ForEach(rows, id: \.session.id) { row($0.session) }
+                        }
+                    }
+                    .padding(8)
+                }
+                .onChange(of: selection) { proxy.scrollTo(selection, anchor: .center) }
+            }
+            .overlay {
+                if rows.isEmpty { Text("No matching sessions").font(Fonts.caption).foregroundStyle(Palette.secondaryText) }
             }
         }
     }
 
-    private func revealAndSelect(_ sessionID: String) {
-        providerFilter = "all"
+    private var filterMenu: some View {
+        Menu {
+            Picker("Provider", selection: $providerFilter) {
+                Text("All providers").tag("")
+                ForEach(AgentProvider.allCases) { Text($0.displayName).tag($0.rawValue) }
+            }
+            Picker("Status", selection: $statusFilter) {
+                ForEach(StatusFilter.allCases) { Text($0.title).tag($0) }
+            }
+            Picker("Project", selection: $projectFilter) {
+                Text("All projects").tag("")
+                ForEach(projects, id: \.key) { Text($0.title).tag($0.key) }
+            }
+            Picker("Date", selection: $dateFilter) {
+                ForEach(DateFilter.allCases) { Text($0.title).tag($0) }
+            }
+            if query.isFiltered {
+                Divider()
+                Button("Clear Filters") { clearFilters() }
+            }
+        } label: {
+            Image(systemName: "line.3.horizontal.decrease")
+                .foregroundStyle(query.isFiltered ? Palette.active : Palette.tertiaryText)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("Filter sessions")
+    }
+
+    /// Every project in history; same-named projects are told apart by path.
+    private var projects: [(key: String, title: String)] {
+        let roots = Dictionary(store.userGroups.map { (ActivityQuery.projectKey($0.root), $0.root) }) { first, _ in first }
+        let titles = roots.mapValues(ActivityQuery.projectTitle)
+        let counts = Dictionary(titles.values.map { ($0, 1) }, uniquingKeysWith: +)
+        return titles.map { key, title in
+            (key, counts[title, default: 0] > 1 ? "\(title) — \((key as NSString).abbreviatingWithTildeInPath)" : title)
+        }
+        .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+    }
+
+    private func row(_ session: AgentSession, group: SessionGroup? = nil) -> some View {
+        HStack(spacing: 2) {
+            if let group, group.members.count > 1 {
+                Button { expanded.formSymmetricDifference([group.id]) } label: {
+                    Image(systemName: isExpanded(group) ? "chevron.down" : "chevron.right").font(Fonts.glyph)
+                }
+                .buttonStyle(NotchButtonStyle(kind: .glyph(size: 20)))
+                .accessibilityLabel(isExpanded(group) ? "Collapse agent group" : "Expand agent group")
+            } else if grouped {
+                Spacer().frame(width: session.isSubagent ? 42 : 20)
+            }
+            Button { selection = session.id } label: { ActivityRow(session: session, selected: selection == session.id) }
+                .buttonStyle(.plain)
+                .contextMenu {
+                    ForEach(OpenDestination.all(for: session)) { destination in
+                        Button(destination.title) { destination.open() }
+                    }
+                    if !session.isActive {
+                        Button("Remove from History", role: .destructive) {
+                            store.update { $0.removeAll { $0.id == session.id } }
+                        }
+                    }
+                }
+        }
+        .id(session.id)
+    }
+
+    private func isExpanded(_ group: SessionGroup) -> Bool {
+        expanded.contains(group.id) || !search.isEmpty
+    }
+
+    private func clearFilters() {
+        providerFilter = ""
         statusFilter = .all
-        projectFilter = "all"
+        projectFilter = ""
         dateFilter = .all
-        searchText = ""
-        expandGroup(containing: sessionID)
-        selection = sessionID
+        search = ""
     }
 
-    private func synchronizeSelection() {
-        if let requested = runtime.requestedSessionID,
-           projection.session(id: requested) != nil {
-            revealAndSelect(requested)
-            runtime.consumeRequestedSession(requested)
-            return
-        }
-        if projectFilter != "all", !projection.availableProjects.contains(where: { $0.id == projectFilter }) {
-            projectFilter = "all"
-            return
-        }
-        if providerFilter != "all", !projection.availableProviders.contains(where: { $0.rawValue == providerFilter }) {
-            providerFilter = "all"
-            return
-        }
-        if let selection, projection.filteredSessionIDs.contains(selection) {
-            expandGroup(containing: selection)
-            return
-        }
-        selection = visibleSessionIDs.first ?? projection.filteredSessions.first?.id
+    /// Clears filters so the session is listed, expands its group, and selects it.
+    private func reveal(_ id: String) {
+        clearFilters()
+        if let group = store.group(containing: id) { expanded.insert(group.id) }
+        selection = id
     }
 
-    private func refreshProjection() {
-        projection.update(
-            sessions: runtime.activity.sessions,
-            index: runtime.activity.sessionIndex,
-            searchText: searchText,
-            providerFilter: providerFilter,
-            statusFilter: statusFilter,
-            projectFilter: projectFilter,
-            dateFilter: dateFilter
-        )
-        if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            expandedGroupIDs.formUnion(projection.projectGroups.flatMap { $0.groups.map(\.id) })
-        }
+    private func revealRequested() {
+        guard case let .activityCenter(id) = runtime.requestedSession, store.session(id) != nil else { return }
+        reveal(id)
+        runtime.consumeRequestedSession()
     }
+}
 
-    private func scheduleSearchRefresh() {
-        searchTask?.cancel()
-        guard !searchText.isEmpty else {
-            refreshProjection()
-            synchronizeSelection()
-            return
-        }
-        searchTask = Task { @MainActor in
-            do {
-                try await Task.sleep(for: .milliseconds(120))
-            } catch {
-                return
+private struct ActivityRow: View {
+    let session: AgentSession
+    let selected: Bool
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ProviderIcon(provider: session.provider, size: 18)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(session.displayTitle).font(Fonts.bodyEmphasis)
+                // The project only when the title did not already fall back to it.
+                Text([session.projectName == session.displayTitle ? nil : session.projectName, session.activity]
+                    .compactMap(\.self).joined(separator: " · "))
+                    .font(Fonts.footnote)
+                    .foregroundStyle(Palette.secondaryText)
             }
-            refreshProjection()
-            synchronizeSelection()
+            .lineLimit(1)
+            Spacer(minLength: 6)
+            VStack(alignment: .trailing, spacing: 3) {
+                StateIndicator(state: session.state, size: 9)
+                ElapsedLabel(since: session.updatedAt)
+            }
         }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .background(selected ? Palette.raisedStrong : hovering ? Palette.raised : .clear,
+                    in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .help(session.displayTitle)
     }
-
-    private func toggleGroup(_ groupID: String) {
-        if expandedGroupIDs.contains(groupID) {
-            expandedGroupIDs.remove(groupID)
-        } else {
-            expandedGroupIDs.insert(groupID)
-        }
-    }
-
-    private func expandGroup(containing sessionID: String) {
-        guard let groupID = projection.groupID(containing: sessionID) else { return }
-        expandedGroupIDs.insert(groupID)
-    }
-
-    private func moveSelection(_ direction: MoveCommandDirection) {
-        guard direction == .up || direction == .down else { return }
-        let ids = visibleSessionIDs
-        guard !ids.isEmpty else { return }
-        guard let selection, let currentIndex = ids.firstIndex(of: selection) else {
-            self.selection = ids.first
-            return
-        }
-        let offset = direction == .down ? 1 : -1
-        let nextIndex = min(max(currentIndex + offset, 0), ids.count - 1)
-        self.selection = ids[nextIndex]
-    }
-
-    private func openSelectedSession() {
-        guard let selectedSession else { return }
-        runtime.open(selectedSession)
-    }
-
-    private func removeSelectedSession() {
-        guard let selectedSession, !selectedSession.isActive else { return }
-        runtime.activity.removeSession(id: selectedSession.id)
-    }
-
-    private func handleSearchRequest() {
-        guard handledSearchRequest != runtime.activitySearchRequest else { return }
-        handledSearchRequest = runtime.activitySearchRequest
-        isSessionListFocused = false
-        isSearchFocused = true
-    }
-
 }
