@@ -19,7 +19,11 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
 
     func requestAuthorization() async -> Bool {
         guard let center else { return false }
-        let granted = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
+        let granted = await withCheckedContinuation { continuation in
+            center.requestAuthorization(options: [.alert, .sound]) { @Sendable granted, error in
+                continuation.resume(returning: granted && error == nil)
+            }
+        }
         refreshAuthorization()
         return granted
     }
