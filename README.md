@@ -5,11 +5,12 @@ are doing. Tool calls, file edits, and completions stay collapsed. Hover to
 expand, or it opens itself when an agent needs a permission or an answer. No
 Dock icon. No menu-bar extra.
 
-Pre-1.0 public beta. The local protocol is versioned. The UI and provider hook
-mappings can still change before 1.0.
+Pre-1.0 public beta. The UI and provider hook mappings can still change before
+1.0.
 
 It talks to Codex, Claude Code, Grok, Gemini CLI, Antigravity, OpenCode, and
-Cursor. Every integration sends the same `AgentEvent` values to a local socket.
+Cursor. Every integration runs the same tiny relay, which forwards the hook's
+input to the app over a local socket.
 
 ## Install
 
@@ -95,12 +96,6 @@ On first launch, the setup window can install and test each provider observer.
 After that, press Command-1 or use the notch to open Activity Center. Hover
 until the notch fully expands to see the last three updated sessions.
 
-In debug builds only, Settings → Debug → Enable debug simulator can fake single
-states, plan progress, workflow steps, subagent trees, or several providers at
-once. Simulated sessions are never saved. Turning the simulator off cancels the
-demo and drops simulated statuses. Real provider sessions stay. Release builds
-leave the simulator, the Debug tab, and that wiring out.
-
 ## Provider integrations
 
 Open Settings → Integrations and install Codex, Claude, Grok, Gemini,
@@ -110,8 +105,8 @@ Antigravity, OpenCode, Cursor, or any mix of them. Agent Notch:
 2. installs an observer-only hook or plugin through the provider's supported
    extension point, without replacing anything already there;
 3. listens on `~/.agentnotch/agent.sock` with directory mode `0700` and socket
-   mode `0600`. If Answer from the notch is enabled, the app also binds
-   `reply.sock` in that directory.
+   mode `0600`. With Answer from the notch on, the same connection carries the
+   answer back.
 
 Config files:
 
@@ -131,7 +126,7 @@ tools. Enabling Settings → Alerts & Privacy → Answer from the notch makes Co
 and Claude Code permission hooks wait up to 120 seconds for a supported answer.
 Claude's `AskUserQuestion` and `ExitPlanMode` hooks also wait, but unrelated
 `PreToolUse` events remain asynchronous observers. Grok, Gemini, Antigravity,
-Cursor, and OpenCode remain display-only. If the reply socket is unavailable or no answer
+Cursor, and OpenCode remain display-only. If the app is unavailable or no answer
 arrives, the provider shows its own prompt and Agent Notch still observes the wait.
 
 They subscribe to each provider's documented session, prompt, tool, permission,
@@ -189,99 +184,25 @@ reveals the working directory in Finder for non-Codex providers. Internal Codex
 helpers do not expose an open action because they are not navigable threads.
 Completed-history retention is in Settings.
 
-## Local event protocol
+## Local protocol
 
-The socket is an `AF_UNIX` stream socket. Send one UTF-8 JSON object per line and
-close the connection. Payloads larger than 1 MiB are discarded. Protocol v1:
-
-```json
-{
-  "protocolVersion": 1,
-  "id": "740C8093-EFEA-44CA-B09C-3B8F60AF97F3",
-  "type": "agent.activity",
-  "sessionId": "abc123",
-  "provider": "codex",
-  "task": "Fix authentication bug",
-  "activity": "Running tests",
-  "state": "running",
-  "timestamp": "2026-08-08T12:00:00Z",
-  "workingDirectory": "/Users/me/project",
-  "file": null,
-  "applicationURL": null,
-  "origin": {
-    "bundleIdentifier": "com.apple.Terminal",
-    "processIdentifier": 12345,
-    "terminalProgram": "Apple_Terminal",
-    "terminalSessionIdentifier": "...",
-    "tty": "/dev/ttys001"
-  },
-  "metadata": null,
-  "parentSessionId": null,
-  "agentRole": null,
-  "plan": null,
-  "workflowUpdate": null
-}
-```
-
-Required fields are `protocolVersion`, `id`, `type`, `sessionId`, `provider`,
-and `timestamp`. `state` is optional because the event type already has a
-default state.
-
-Supported event types:
-
-| Type | Default state |
-| --- | --- |
-| `agent.started` | `starting` |
-| `agent.activity` | `running` |
-| `agent.tool.started` | `executingTool` |
-| `agent.tool.completed` | `running` |
-| `agent.file.changed` | `editing` |
-| `agent.waiting` | `waitingForUser` |
-| `agent.completed` | `completed` |
-| `agent.failed` | `failed` |
-
-### Structured execution
-
-Protocol v1 also accepts optional structured execution fields. Existing senders
-can omit them.
-
-- `parentSessionId` and `agentRole` link a subagent to its parent. The child
-  stays independently addressable.
-- `plan` is the session's latest ordered plan snapshot. Optional `title` and
-  `explanation`, plus `steps`. Each step has an `id`, `title`, and a status of
-  `pending`, `inProgress`, `completed`, `failed`, or `blocked`.
-- `workflowUpdate` is a partial lifecycle update keyed by a stable `id`. It can
-  set a workflow's `title`, `status`, and ordered `steps` without repeating
-  unchanged fields.
-- `origin` is optional launch context from the local relay. Open app uses the
-  IDE or provider session. Open terminal uses the emulator, TTY, and session
-  id. Missing origin does not invalidate the event.
-- `pendingReply` is optional on `agent.waiting`. It contains the prompt,
-  available actions, and the ID used to match a notch answer to the waiting
-  hook.
-
-The built-in hook mapper turns Codex `update_plan` calls into plan snapshots,
-`create_goal`/`update_goal` into workflow updates, and native subagent lifecycle
-events into parent-linked sessions. Other integrations can send the same fields
-directly. The detail view renders progress, step states, workflows, and
-parent/child navigation.
-
-An integration can call `UnixSocketClient.send` from `AgentsNotchCore`, or
-connect and write newline-delimited JSON itself.
+The relay sends the provider's raw hook input as one JSON line and prints what
+the app answers. All event mapping, prompts, and decision JSON live in the app.
+See [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
 ## Architecture
 
-- `AgentsNotchCore`: models, activity reducer, lifecycle hook mapping, Unix
-  socket transport.
-- `AgentsNotch`: SwiftUI views, the AppKit `NSPanel`, settings, persistence,
-  integration setup. The debug event simulator is compiled out of release
-  builds.
-- `AgentsNotchHook`: short-lived observer process that provider lifecycle hooks
-  invoke.
+- `AgentsNotchCore`: the wire format and Unix socket helpers that the app and
+  the relay share.
+- `AgentsNotchHook`: the relay that provider hooks run. It forwards stdin and
+  prints the reply.
+- `AgentsNotch`: the app. `HookServer` accepts relays. `HookMapper` turns
+  payloads into events. `SessionStore` folds events into sessions.
+  `HookInstaller` edits provider configs. The SwiftUI views render the store.
 
-`ProviderIntegrationManager` installs observer hooks and the shared relay.
-Hooks are push-only. Launch-time restorers may read provider-owned files as
-cold-start evidence. They never invent live sessions from disk.
+Hooks are push-only. The app may read provider-owned files for context on a
+live hook, such as Codex thread titles and Grok workflows. It never invents
+sessions from disk.
 
 On launch, Agent Notch reconciles restored runners. It does not invent
 completion. Dead or recycled origin process IDs complete immediately. Verified

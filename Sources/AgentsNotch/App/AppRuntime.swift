@@ -1,646 +1,268 @@
 import AgentsNotchCore
-import AppKit
 import Foundation
 import Observation
-import os
 
+enum SessionDestination: Equatable {
+    case notch(String)
+    case activityCenter(String)
+}
+
+/// Windows and panels the runtime can ask the app delegate to show.
+enum Route {
+    case activityCenter(search: Bool)
+    case settings
+    case onboarding
+}
+
+/// Wires the hook server, session store, history, integrations, and
+/// notifications together. Views read state from here and call its actions.
 @Observable
 @MainActor
 final class AppRuntime {
-    let activity: AgentActivityService
-    let integrations: [ProviderIntegrationManager]
-    let notifications: AgentNotificationService
-    let updates: UpdateService
-    #if DEBUG
-    let simulator: DebugEventSimulator
-    #endif
+    let store = SessionStore()
+    let integrations: Integrations
+    let notifications = Notifications()
+    let updates = UpdateService()
 
-    private(set) var socketStatus = "Starting"
-    private(set) var socketError: String?
-    private(set) var replySocketError: String?
-    private(set) var liveReplyIDs: Set<UUID> = []
-    private(set) var persistenceError: String?
-    private(set) var persistenceRecoveryNotice: String?
-    private(set) var lastEventReceivedAt: [AgentProvider: Date] = [:]
-    private(set) var requestedSessionID: String?
-    private(set) var activitySearchRequest: UInt64 = 0
-    var openActivityCenterHandler: (() -> Void)?
-    var openOnboardingHandler: (() -> Void)?
-    var openSettingsHandler: ((SettingsPane?) -> Void)?
-    var updateGlobalShortcutHandler: ((String) -> Void)?
-    weak var panelController: NotchPanelController?
+    private(set) var serverError: String?
+    private(set) var historyNotice: String?
+    /// A session another surface asked the notch or Activity Center to show.
+    private(set) var requestedSession: SessionDestination?
+    private(set) var searchRequest = 0
+    var settingsPane = SettingsPane.general
+    /// True when the notch surface is off or unavailable; the menu bar item then appears.
+    var surfaceHidden = false
+    @ObservationIgnored var route: (Route) -> Void = { _ in }
+    @ObservationIgnored weak var panel: NotchPanelController?
+    @ObservationIgnored var shortcutChanged: (GlobalShortcutChoice) -> Void = { _ in }
 
-    private let persistence: SessionPersistence
-    private let persistScheduler: SessionPersistScheduler
-    private let socketURL: URL
-    private let replySocketURL: URL
-    private let monitorProviders: Bool
-    private let answersFromNotch: @Sendable () -> Bool
-    private let answerModeAvailability: AnswerModeAvailability
-    private let privacyModeEnabled: @Sendable () -> Bool
-    private let grokHome: URL
-    private let codexHome: URL
-    private let historyRetentionDays: () -> Int?
-    private let originActivation = OriginActivationService()
-    private var socketServer: UnixSocketServer?
-    private var replyServer: UnixReplyServer?
-    /// Completes sessions still in `.unknown` when no live hook confirms them.
-    private var unknownGraceTask: Task<Void, Never>?
-    private var originExitWatchTask: Task<Void, Never>?
-    private var historyPruneTask: Task<Void, Never>?
-    private var socketRetryTask: Task<Void, Never>?
-    private var replyRetryTask: Task<Void, Never>?
-    private var lifecycleGeneration = 0
-    private var acceptsEvents = false
-    private var isRestoring = false
-    private var startupEvents: [AgentEvent] = []
-    private static let logger = Logger(subsystem: "com.afonsoferreira.AgentNotch", category: "runtime")
-    /// Exponential backoff for socket bind retries: 1s, 2s, 4s, 8s, 16s, then capped.
-    private static let socketRetryBaseDelay: Duration = .seconds(1)
-    private static let maxSocketRetryDelay: Duration = .seconds(30)
+    @ObservationIgnored private let socketURL: URL
+    @ObservationIgnored private let history: SessionHistory
+    @ObservationIgnored private var server: HookServer?
+    /// The payload behind each held hook, needed to format its answer.
+    @ObservationIgnored private var waiters: [UUID: (provider: AgentProvider, payload: HookPayload)] = [:]
+    @ObservationIgnored private var tasks: [Task<Void, Never>] = []
+    @ObservationIgnored private var saveTask: Task<Void, Never>?
 
-    /// How long restored unverified runners stay in `.unknown` before the app
-    /// assumes they ended without a hook. Live events cancel this per session.
-    static let unknownSessionGracePeriod: Duration = .seconds(90)
-    private static let originExitPollInterval: Duration = .seconds(3)
+    @ObservationIgnored private let historyQueue = DispatchQueue(label: "agentnotch.history", qos: .utility)
+    @ObservationIgnored private var canSaveHistory = false
 
-    init(
-        persistence: SessionPersistence = SessionPersistence(),
-        socketURL: URL = AgentSocketLocation.defaultURL,
-        replySocketURL: URL = AgentReplySocketLocation.defaultURL,
-        monitorProviders: Bool = true,
-        grokHome: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".grok"),
-        codexHome: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex"),
-        providerHomeDirectoryURL: URL? = nil,
-        bundledRelayURL: URL? = nil,
-        persistDebounceDuration: Duration = .milliseconds(350),
-        persistMaximumDelay: Duration = .seconds(2),
-        historyRetentionDays: @escaping () -> Int? = {
-            UserDefaults.standard.object(forKey: AppPreferences.Key.historyRetentionDays) as? Int
-        },
-        answersFromNotch: @escaping @Sendable () -> Bool = {
-            UserDefaults.standard.bool(forKey: AppPreferences.Key.answerFromNotchEnabled)
-        },
-        privacyModeEnabled: @escaping @Sendable () -> Bool = {
-            UserDefaults.standard.bool(forKey: AppPreferences.Key.privacyModeEnabled)
-        }
-    ) {
-        self.persistence = persistence
-        persistScheduler = SessionPersistScheduler(
-            persistence: persistence,
-            debounceDuration: persistDebounceDuration,
-            maximumDelay: persistMaximumDelay
-        )
+    /// Restored sessions stay `.unknown` this long before they are assumed finished.
+    static let reconnectGrace: TimeInterval = 90
+
+    init(socketURL: URL = HookSocket.defaultURL, history: SessionHistory = SessionHistory(),
+         installer: HookInstaller = HookInstaller()) {
         self.socketURL = socketURL
-        self.replySocketURL = replySocketURL
-        self.monitorProviders = monitorProviders
-        self.answersFromNotch = answersFromNotch
-        let answerModeAvailability = AnswerModeAvailability()
-        self.answerModeAvailability = answerModeAvailability
-        self.privacyModeEnabled = privacyModeEnabled
-        self.grokHome = grokHome
-        self.codexHome = codexHome
-        self.historyRetentionDays = historyRetentionDays
-        activity = AgentActivityService()
-        let integrations = IntegratedHookProvider.allCases.map { profile in
-            ProviderIntegrationManager(
-                provider: profile.provider,
-                homeDirectoryURL: providerHomeDirectoryURL,
-                bundledRelayURL: bundledRelayURL,
-                answersFromNotch: {
-                    answersFromNotch() && !privacyModeEnabled() && answerModeAvailability.value
-                }
-            )
-        }
-        self.integrations = integrations
-        notifications = AgentNotificationService()
-        updates = UpdateService()
-        #if DEBUG
-        simulator = DebugEventSimulator(activity: activity)
-        #endif
-        updates.presentStatus = { [weak self] in
-            self?.openSettings(pane: .general)
-        }
-        notifications.onOpenSession = { [weak self] sessionID in
-            self?.presentSession(sessionID)
-        }
+        self.history = history
+        integrations = Integrations(installer: installer)
+        notifications.onOpenSession = { [weak self] in self?.present($0) }
+        updates.presentStatus = { [weak self] in self?.openSettings(.general) }
     }
 
-    func start() async {
-        guard let generation = beginStartup() else { return }
-        startSocket(generation: generation)
-        if answersFromNotch() {
-            startReplySocket()
+    nonisolated static var answersFromNotch: Bool {
+        let defaults = UserDefaults.standard
+        return defaults.bool(forKey: AppPreferences.Key.answerFromNotchEnabled)
+            && !defaults.bool(forKey: AppPreferences.Key.privacyModeEnabled)
+    }
+
+    func start() {
+        do {
+            let saved = try history.load()
+            historyNotice = saved.notice
+            store.restore(saved.sessions)
+            canSaveHistory = true
+        } catch {
+            historyNotice = "Session history could not be loaded. Saving is paused. \(error.localizedDescription)"
         }
-        guard await restorePersistedState(generation: generation) else { return }
-        completeRestoration(generation: generation)
-        guard await startProviderMonitoring(generation: generation) else { return }
+        store.onChange = { [weak self] in self?.scheduleSave() }
+        tasks = [
+            Task { await self.listen() },
+            Task { await self.integrations.refreshAll(answering: Self.answersFromNotch) },
+            Task { await self.maintain() },
+        ]
         updates.start()
     }
 
-    private func beginStartup() -> Int? {
-        guard !acceptsEvents else { return nil }
-        lifecycleGeneration += 1
-        acceptsEvents = true
-        isRestoring = true
-        // Loading decides whether replacing the current history is safe. Keep
-        // writes disabled while restoration is still in flight.
-        persistScheduler.writesAllowed = false
-        startupEvents.removeAll(keepingCapacity: true)
-        return lifecycleGeneration
+    func stop() {
+        tasks.forEach { $0.cancel() }
+        server?.stop()
+        server = nil
+        saveTask?.cancel()
+        guard canSaveHistory else { return }
+        canSaveHistory = false
+        let sessions = store.sessions
+        historyQueue.sync { try? history.save(sessions) }
     }
 
-    private func startSocket(generation: Int, retryAttempt: Int = 1) {
-        // Bind before any awaited restore work. Hooks emitted during startup are
-        // buffered and replayed after the persisted snapshot is installed.
-        let server = UnixSocketServer(socketURL: socketURL) { [weak self] event in
-            Task { @MainActor [weak self] in
-                self?.receive(event, generation: generation)
+    // MARK: Hooks
+
+    /// Binds the socket, retrying with backoff while another process holds it.
+    private func listen() async {
+        let server = HookServer(url: socketURL, handler: { [weak self] request in
+            Self.respond(to: request) { intake in Task { @MainActor in self?.receive(intake) } }
+        }, onHangUp: { [weak self] id in
+            Task { @MainActor in self?.hangUp(id) }
+        })
+        for attempt in 0... {
+            if Task.isCancelled { return }
+            do {
+                try server.start()
+                self.server = server
+                serverError = nil
+                return
+            } catch {
+                serverError = error.localizedDescription
+                try? await Task.sleep(for: .seconds(min(30, 1 << min(attempt, 5))))
+                if Task.isCancelled { return }
             }
         }
-        do {
-            try server.start()
-            socketServer = server
-            socketStatus = "Listening"
-            socketError = nil
-        } catch {
-            socketServer = nil
-            socketStatus = "Unavailable"
-            socketError = error.localizedDescription
-            Self.logger.error("Event socket start failed (attempt \(retryAttempt)): \(String(describing: error))")
-            scheduleSocketRetry(kind: .event, generation: generation, attempt: retryAttempt)
-        }
     }
 
-    private func startReplySocket(retryAttempt: Int = 1) {
-        let server = UnixReplyServer(socketURL: replySocketURL) { [weak self] replyIDs in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.liveReplyIDs = replyIDs
-                self.activity.reconcilePendingReplies(isLive: replyIDs.contains)
+    /// Runs on the server's queue: map the hook, then either answer passively
+    /// or hold the connection for the user's decision.
+    nonisolated private static func respond(
+        to request: HookRequest, publish: @escaping @Sendable (HookIntake) -> Void
+    ) -> (response: HookServer.Response, publish: @Sendable () -> Void) {
+        let passive = HookRequest.passiveResponse(provider: request.provider, event: request.event)
+        guard var intake = HookMapper.intake(request) else { return (.reply(passive), {}) }
+        if !answersFromNotch, intake.prompt != nil {
+            intake.prompt = nil
+            intake.events[0].pendingReply = nil
+        }
+        let response: HookServer.Response = intake.prompt.map { .hold($0.id) } ?? .reply(passive)
+        let published = intake
+        return (response, { publish(published) })
+    }
+
+    private func receive(_ intake: HookIntake) {
+        var intake = intake
+        if let prompt = intake.prompt {
+            if Self.answersFromNotch {
+                waiters[prompt.id] = (intake.provider, intake.payload)
+            } else {
+                server?.answer(prompt.id, with: HookRequest.passiveResponse(provider: intake.provider.rawValue, event: intake.payload.hookEventName))
+                intake.events[0].pendingReply = nil
             }
         }
-        do {
-            try server.start()
-            replyServer = server
-            answerModeAvailability.value = true
-            replySocketError = nil
-        } catch {
-            replyServer = nil
-            liveReplyIDs = []
-            answerModeAvailability.value = false
-            replySocketError = "Answer from the notch is unavailable: \(error.localizedDescription)"
-            Self.logger.error("Reply socket start failed (attempt \(retryAttempt)): \(String(describing: error))")
-            scheduleSocketRetry(kind: .reply, generation: lifecycleGeneration, attempt: retryAttempt)
-        }
+        integrations.noteEvent(from: intake.provider)
+        intake.events.forEach(process)
     }
 
-    private enum SocketKind {
-        case event
-        case reply
+    private func process(_ event: AgentEvent) {
+        let previous = store.session(event.sessionId)?.state
+        guard store.ingest(event), let session = store.session(event.sessionId) else { return }
+        notifications.sessionChanged(session, from: previous, waitingCount: store.attentionSessions.count)
     }
 
-    /// One bad launch must not kill event intake forever. Failed binds are
-    /// retried with exponential backoff until the lifecycle ends or the user
-    /// turns the feature off.
-    private func scheduleSocketRetry(kind: SocketKind, generation: Int, attempt: Int) {
-        let backoffExponent = min(attempt - 1, 5)
-        let delay = min(
-            Self.maxSocketRetryDelay,
-            Self.socketRetryBaseDelay * (1 << backoffExponent)
-        )
-        let task = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: delay)
-            guard let self, !Task.isCancelled else { return }
-            self.retrySocket(kind: kind, generation: generation, attempt: attempt)
-        }
-        switch kind {
-        case .event:
-            socketRetryTask?.cancel()
-            socketRetryTask = task
-        case .reply:
-            replyRetryTask?.cancel()
-            replyRetryTask = task
-        }
-    }
-
-    private func retrySocket(kind: SocketKind, generation: Int, attempt: Int) {
-        guard isCurrentLifecycle(generation) else { return }
-        switch kind {
-        case .event:
-            guard socketServer == nil else { return }
-            startSocket(generation: generation, retryAttempt: attempt + 1)
-        case .reply:
-            guard replyServer == nil, answersFromNotch(), !privacyModeEnabled() else { return }
-            startReplySocket(retryAttempt: attempt + 1)
-        }
-    }
-
-    func applyAnswerFromNotchEnabled(_ enabled: Bool) {
-        if enabled {
-            if replyServer == nil {
-                startReplySocket()
-            }
-        } else {
-            stopReplySocket()
-            replySocketError = nil
-        }
-        refreshProviderHooks()
-    }
-
-    func applyPrivacyModeEnabled(_ enabled: Bool) {
-        if enabled {
-            stopReplySocket()
-        } else if answersFromNotch(), replyServer == nil {
-            startReplySocket()
-        }
-        refreshProviderHooks()
-    }
-
-    private func stopReplySocket() {
-        replyRetryTask?.cancel()
-        replyRetryTask = nil
-        replyServer?.stop()
-        replyServer = nil
-        liveReplyIDs = []
-        answerModeAvailability.value = false
-    }
-
-    private func refreshProviderHooks() {
-        guard monitorProviders else { return }
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            for integration in integrations {
-                await integration.prepareForMonitoring()
-            }
-        }
+    private func hangUp(_ id: UUID) {
+        waiters[id] = nil
+        store.removePendingReply(id)
     }
 
     func canAnswer(_ session: AgentSession) -> Bool {
-        guard !privacyModeEnabled(),
-              session.state == .waitingForUser,
-              let pending = session.pendingReply
-        else { return false }
-        #if DEBUG
-        if DebugEventSimulator.isSimulated(session) {
-            return true
-        }
-        #endif
-        guard answersFromNotch() else { return false }
-        // liveReplyIDs is a cached snapshot for reconciliation. Registration
-        // can land on replyServer before that cache updates on the main actor.
-        return liveReplyIDs.contains(pending.replyId)
-            || replyServer?.isPending(pending.replyId) == true
+        session.state == .waitingForUser && session.pendingReply.map { waiters[$0.id] != nil } == true && Self.answersFromNotch
     }
 
-    func answer(
-        _ session: AgentSession,
-        decision: AgentReplyDecision,
-        optionId: String? = nil,
-        answers: [String: [String]]? = nil
-    ) {
-        guard canAnswer(session), let pending = session.pendingReply else { return }
-        let reply = AgentReply(
-            replyId: pending.replyId,
-            decision: decision,
-            optionId: optionId,
-            answers: answers
-        )
-        #if DEBUG
-        let simulated = DebugEventSimulator.isSimulated(session)
-        #else
-        let simulated = false
-        #endif
-        let delivered = replyServer?.submit(reply) ?? false
-        guard delivered || simulated else { return }
-        // The answered prompt is resolved now, not whenever the hook's
-        // disconnect reaches reconcilePendingReplies.
-        activity.resolvePendingReply(pending.replyId, in: session.id)
-        let remaining = session.pendingReplies.filter { candidate in
-            candidate.replyId != pending.replyId
-                && replyServer?.isPending(candidate.replyId) == true
-        }
-        let activityText: String = switch decision {
-        case .deny:
-            "Denied"
-        case .allow:
-            "Allowed"
-        case .option:
-            pending.options.first { $0.id == optionId }?.label ?? "Answered"
-        case .cancel:
-            "Cancelled"
-        }
-        if let next = remaining.last {
-            process(
-                AgentEvent(
-                    type: .waiting,
-                    sessionId: session.id,
-                    provider: session.provider,
-                    activity: activityText,
-                    state: .waitingForUser,
-                    pendingReply: next
-                ),
-                notify: false
-            )
-        } else {
-            process(
-                AgentEvent(
-                    type: .activity,
-                    sessionId: session.id,
-                    provider: session.provider,
-                    activity: activityText,
-                    state: .running
-                ),
-                notify: false
-            )
-        }
+    func answer(_ session: AgentSession, _ decision: ReplyDecision) {
+        guard canAnswer(session), let reply = session.pendingReply, let waiter = waiters[reply.id] else { return }
+        let output = HookMapper.output(for: decision, provider: waiter.provider, payload: waiter.payload)
+        let delivered = server?.answer(reply.id, with: output)
+        hangUp(reply.id)
+        guard delivered == true else { return }
+        let stillWaiting = store.session(session.id)?.pendingReply != nil
+        process(AgentEvent(sessionId: session.id, provider: session.provider,
+                           state: stillWaiting ? .waitingForUser : .running, activity: decision.summary))
     }
 
-    private func restorePersistedState(generation: Int) async -> Bool {
-        let result = await SessionRestorePipeline.restore(
-            generation: generation,
-            activity: activity,
-            persistence: persistence,
-            grokHome: grokHome,
-            codexHome: codexHome,
-            persistableSessions: { [weak self] in self?.persistableSessions ?? [] },
-            historyRetentionDays: historyRetentionDays,
-            isCurrentLifecycle: { [weak self] generation in
-                self?.isCurrentLifecycle(generation) ?? false
-            },
-            resetSimulator: { [weak self] in
-                #if DEBUG
-                // Simulator state is intentionally ephemeral. This also removes
-                // rows written by older debug builds.
-                self?.simulator.reset()
-                #endif
-            }
-        )
-        guard let result else { return false }
-        persistScheduler.writesAllowed = result.writesAllowed
-        persistenceError = result.persistenceError
-        persistenceRecoveryNotice = result.writesAllowed ? result.persistenceRecoveryNotice : nil
-        return true
-    }
-
-    private func completeRestoration(generation: Int) {
-        guard isCurrentLifecycle(generation) else { return }
-        activity.onSessionsChanged = { [weak self] _ in
-            self?.schedulePersist()
-            self?.scheduleHistoryPrune()
-            self?.watchOriginExits()
-        }
-        isRestoring = false
-        let bufferedEvents = startupEvents
-        startupEvents.removeAll(keepingCapacity: true)
-        for event in bufferedEvents {
-            process(event, notify: false)
-        }
-        scheduleUnknownSessionGracePeriod(generation: generation)
-        scheduleHistoryPrune()
-        watchOriginExits()
-    }
-
-    private func startProviderMonitoring(generation: Int) async -> Bool {
-        guard monitorProviders else { return isCurrentLifecycle(generation) }
-        for integration in integrations {
-            guard isCurrentLifecycle(generation) else { return false }
-            await integration.prepareForMonitoring()
-        }
-        return isCurrentLifecycle(generation)
-    }
-
-    private func isCurrentLifecycle(_ generation: Int) -> Bool {
-        acceptsEvents && generation == lifecycleGeneration
-    }
-
-    func stop() {
-        lifecycleGeneration += 1
-        acceptsEvents = false
-        isRestoring = false
-        startupEvents.removeAll()
-        activity.onSessionsChanged = nil
-        unknownGraceTask?.cancel()
-        unknownGraceTask = nil
-        originExitWatchTask?.cancel()
-        originExitWatchTask = nil
-        historyPruneTask?.cancel()
-        historyPruneTask = nil
-        persistScheduler.cancelPending()
-        if persistScheduler.writesAllowed {
-            do {
-                try persistScheduler.flushSynchronously(snapshot: persistableSessions)
-                persistenceError = nil
-            } catch {
-                persistenceError = "Could not save session history: \(error.localizedDescription)"
+    /// Re-installs hooks after the answer-mode or privacy preference changes.
+    func answerModeChanged() {
+        if !Self.answersFromNotch {
+            for (id, waiter) in waiters {
+                server?.answer(id, with: HookRequest.passiveResponse(provider: waiter.provider.rawValue, event: waiter.payload.hookEventName))
+                hangUp(id)
             }
         }
-        socketServer?.stop()
-        socketServer = nil
-        socketRetryTask?.cancel()
-        socketRetryTask = nil
-        stopReplySocket()
+        Task { await integrations.refreshAll(answering: Self.answersFromNotch) }
     }
 
-    private func schedulePersist() {
-        persistScheduler.schedule(
-            snapshot: { [weak self] in self?.persistableSessions ?? [] },
-            onResult: { [weak self] error in
-                self?.persistenceError = error
+    // MARK: Housekeeping
+
+    /// One slow loop for every timer: reconnect grace, Cursor exits, retention.
+    private func maintain() async {
+        let launched = Date()
+        await restoreGrokWorkflows()
+        var graceExpired = false
+        while !Task.isCancelled {
+            if !graceExpired, Date().timeIntervalSince(launched) > Self.reconnectGrace {
+                graceExpired = true
+                store.completeUnknown()
             }
-        )
-    }
-
-    private func receive(_ event: AgentEvent, generation: Int) {
-        guard acceptsEvents, generation == lifecycleGeneration else { return }
-        if isRestoring {
-            startupEvents.append(event)
-        } else {
-            process(event, notify: true)
-        }
-    }
-
-    private func process(_ event: AgentEvent, notify: Bool) {
-        let sessionID = event.sessionId
-        let previousState = activity.session(id: sessionID)?.state
-        guard activity.ingest(event) else { return }
-        if event.resolvedState.isTerminal {
+            store.completeExitedSessions()
             pruneHistory()
-        }
-        if event.metadata?["source"] != "self-test" {
-            lastEventReceivedAt[event.provider] = Date()
-            integration(for: event.provider)?.noteEventReceived()
-        }
-        guard let session = activity.session(id: sessionID) else { return }
-
-        let isInternalHelper = session.isInternalHelper
-        if session.state == .waitingForUser,
-           previousState != .waitingForUser,
-           notify,
-           !isInternalHelper
-        {
-            notifications.deliverAttention(for: session, waitingCount: activity.notchSnapshot.attentionCount)
-        } else if session.state == .failed, previousState != .failed, notify, !isInternalHelper {
-            notifications.deliverFailure(for: session)
-        } else if previousState == .waitingForUser && session.state != .waitingForUser
-            || previousState == .failed && session.state != .failed
-        {
-            notifications.removeNotification(for: session.id)
+            try? await Task.sleep(for: .seconds(3))
         }
     }
 
-    private func scheduleUnknownSessionGracePeriod(generation: Int) {
-        unknownGraceTask?.cancel()
-        guard activity.sessions.contains(where: { $0.state == .unknown }) else {
-            unknownGraceTask = nil
-            return
-        }
-        unknownGraceTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: Self.unknownSessionGracePeriod)
-            guard let self,
-                  !Task.isCancelled,
-                  self.acceptsEvents,
-                  generation == self.lifecycleGeneration
-            else { return }
-            self.activity.completeUnknownSessions()
-        }
+    func pruneHistory() {
+        let days = UserDefaults.standard.integer(forKey: AppPreferences.Key.historyRetentionDays)
+        store.prune(completedBefore: Date().addingTimeInterval(-SessionHistory.retention(days: days)))
     }
 
-    /// Polls exit-watched sessions (Cursor CLI) while any are active, so a
-    /// closed terminal settles the row even though no hook reports it.
-    private func watchOriginExits() {
-        guard originExitWatchTask == nil, acceptsEvents, activity.hasExitWatchedSessions else { return }
-        originExitWatchTask = Task { @MainActor [weak self] in
-            while true {
-                try? await Task.sleep(for: Self.originExitPollInterval)
-                guard let self, !Task.isCancelled, self.acceptsEvents else { return }
-                self.activity.completeSessionsWithExitedOrigins()
-                guard self.activity.hasExitWatchedSessions else {
-                    self.originExitWatchTask = nil
-                    return
-                }
+    private func scheduleSave() {
+        guard canSaveHistory, saveTask == nil else { return }
+        saveTask = Task {
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
+            saveTask = nil
+            let sessions = store.sessions
+            historyQueue.async { [history] in
+                do { try history.save(sessions) }
+                catch { Task { @MainActor in self.historyNotice = "Could not save session history: \(error.localizedDescription)" } }
             }
         }
     }
 
-    private var persistableSessions: [AgentSession] {
-        #if DEBUG
-        activity.sessions.filter { !DebugEventSimulator.isSimulated($0) && !Self.isSelfTest($0) }
-        #else
-        activity.sessions.filter { !Self.isSelfTest($0) }
-        #endif
+    /// Only persisted, unverified sessions may take lifecycle evidence from Grok's files.
+    private func restoreGrokWorkflows() async {
+        let candidates = store.sessions.filter { $0.provider == .grok && $0.state == .unknown }
+        let home = integrations.installer.home
+        let evidence = await Task.detached(priority: .utility) {
+            candidates.compactMap { ProviderContext.restoredWorkflow(for: $0, home: home) }
+        }.value
+        guard !Task.isCancelled, !evidence.isEmpty else { return }
+        store.update { sessions in
+            for event in evidence {
+                guard let index = sessions.firstIndex(where: { $0.id == event.sessionId && $0.state == .unknown }) else { continue }
+                sessions[index].restoreWorkflow(event)
+            }
+        }
     }
 
-    private static func isSelfTest(_ session: AgentSession) -> Bool {
-        session.recentEvents.contains { $0.metadata?["source"] == "self-test" }
-    }
+    // MARK: Navigation
 
-    func open(_ session: AgentSession) {
-        originActivation.open(session)
-    }
-
-    func open(_ session: AgentSession, action: OriginOpenAction) {
-        originActivation.open(session, action: action)
-    }
-
-    func openFile(_ path: String) {
-        originActivation.openFile(path)
-    }
-
-    func presentSession(_ sessionID: String) {
-        guard activity.session(id: sessionID) != nil else { return }
-        requestedSessionID = sessionID
-        let isInNotchSnapshot = activity.notchSnapshot.relatedSessions.contains { $0.id == sessionID }
-        if panelController?.isSurfaceEnabled == true, isInNotchSnapshot {
-            panelController?.show()
+    /// Shows a session in the notch when it is there, otherwise in Activity Center.
+    func present(_ sessionID: String) {
+        guard store.session(sessionID) != nil else { return }
+        if panel?.isSurfaceEnabled == true, store.group(containing: sessionID)?.isActive == true {
+            requestedSession = .notch(sessionID)
+            panel?.show()
         } else {
-            openActivityCenter()
+            requestedSession = .activityCenter(sessionID)
+            route(.activityCenter(search: false))
         }
     }
 
-    func consumeRequestedSession(_ sessionID: String) {
-        guard requestedSessionID == sessionID else { return }
-        requestedSessionID = nil
+    func consumeRequestedSession() {
+        requestedSession = nil
     }
 
-    func clearHistory() {
-        activity.clearRecent()
+    func openActivityCenter(search: Bool = false) {
+        if search { searchRequest += 1 }
+        route(.activityCenter(search: search))
     }
 
-    func applyHistoryRetention(days: Int) {
-        guard let age = SessionHistoryPolicy.completedSessionRetentionAge(
-            configuredDays: days
-        ) else { return }
-        activity.pruneCompleted(olderThan: age)
-        scheduleHistoryPrune()
-    }
-
-    func refreshNotchSurface() {
-        panelController?.refreshPreferences()
-    }
-
-    func openActivityCenter() {
-        pruneHistory()
-        openActivityCenterHandler?()
-    }
-
-    func focusActivitySearch() {
-        openActivityCenter()
-        activitySearchRequest &+= 1
-    }
-
-    func openOnboarding() {
-        openOnboardingHandler?()
-    }
-
-    func openSettings(pane: SettingsPane? = nil) {
-        openSettingsHandler?(pane)
-    }
-
-    func updateGlobalShortcut(_ rawValue: String) {
-        updateGlobalShortcutHandler?(rawValue)
-    }
-
-    private func pruneHistory() {
-        guard let age = SessionHistoryPolicy.completedSessionRetentionAge(
-            configuredDays: historyRetentionDays()
-        ) else { return }
-        activity.pruneCompleted(olderThan: age)
-    }
-
-    /// Wake at the next completed-session expiry so an idle, long-running app
-    /// cannot keep Activity Center history beyond the configured limit.
-    private func scheduleHistoryPrune() {
-        historyPruneTask?.cancel()
-        guard acceptsEvents,
-              let age = SessionHistoryPolicy.completedSessionRetentionAge(
-                  configuredDays: historyRetentionDays()
-              ),
-              let oldestCompletion = activity.sessions.compactMap(\.completedAt).min()
-        else {
-            historyPruneTask = nil
-            return
-        }
-        let expiry = oldestCompletion.addingTimeInterval(age)
-        let delay = max(1, expiry.timeIntervalSinceNow)
-        historyPruneTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(delay))
-            guard let self, !Task.isCancelled, self.acceptsEvents else { return }
-            self.pruneHistory()
-            self.scheduleHistoryPrune()
-        }
-    }
-
-    func integration(for provider: AgentProvider) -> ProviderIntegrationManager? {
-        integrations.first { $0.provider == provider }
-    }
-}
-
-private final class AnswerModeAvailability: Sendable {
-    private let state = OSAllocatedUnfairLock(initialState: false)
-
-    var value: Bool {
-        get { state.withLock { $0 } }
-        set { state.withLock { $0 = newValue } }
+    func openSettings(_ pane: SettingsPane? = nil) {
+        if let pane { settingsPane = pane }
+        route(.settings)
     }
 }

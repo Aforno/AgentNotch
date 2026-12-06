@@ -1,120 +1,44 @@
 import AgentsNotchCore
+import Darwin
 import Foundation
-import os
 
-private let logger = Logger(subsystem: "com.afonsoferreira.AgentNotch", category: "hook")
+// A dumb pipe: forward stdin to the app and print whatever it answers. When the
+// app is unreachable, print the provider's passive response so hooks never block.
 
-HookProcessIO.ignoreBrokenPipes()
+signal(SIGPIPE, SIG_IGN)
 
-let input = HookProcessIO.readStdin()
-let invocation = HookProcessInvocation.parse()
+let arguments = CommandLine.arguments
+func argument(_ flag: String) -> String? {
+    arguments.firstIndex(of: flag).flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
+}
 
-if invocation.skipCompatibilityHook {
-    HookProcessIO.writePassiveResponse(
-        for: invocation.configuredProvider,
-        eventName: invocation.eventName
+let provider = argument("--provider")
+let event = argument("--event")
+let answer = arguments.contains("--answer")
+/// Consume all input so providers can finish writing even when the payload exceeds the cap.
+func readPayload() -> Data? {
+    var data = Data()
+    while let chunk = try? FileHandle.standardInput.read(upToCount: 65_536), !chunk.isEmpty {
+        let remaining = HookRequest.maximumPayloadBytes + 1 - data.count
+        data.append(chunk.prefix(remaining))
+    }
+    return data.count <= HookRequest.maximumPayloadBytes ? data : nil
+}
+
+var output = HookRequest.passiveResponse(provider: provider, event: event)
+if let input = readPayload() {
+    let request = HookRequest(
+        provider: provider,
+        event: event,
+        answer: answer,
+        parentPID: getppid(),
+        environment: ProcessInfo.processInfo.environment,
+        payload: input
     )
-    exit(EXIT_SUCCESS)
+    let socketURL = argument("--socket").map(URL.init(fileURLWithPath:)) ?? HookSocket.defaultURL
+    if let reply = HookSocket.send(request, to: socketURL, timeout: answer ? HookRequest.answerTimeoutSeconds : 3),
+       !reply.isEmpty || provider == "claude-code" {
+        output = reply
+    }
 }
-
-func stampSelfTest(_ event: inout AgentEvent) {
-    guard invocation.isSelfTest else { return }
-    var metadata = event.metadata ?? [:]
-    metadata["source"] = "self-test"
-    event.metadata = metadata
-}
-
-if input.isEmpty {
-    logger.error("Received empty hook payload on stdin for provider \(invocation.provider.rawValue, privacy: .public)")
-}
-
-do {
-    var payload = try AgentHookInput.decode(input)
-    if payload.hookEventName.nonEmpty == nil, let eventName = invocation.eventName?.nonEmpty {
-        payload.hookEventName = eventName
-    }
-    if invocation.provider == .cursor {
-        CursorEventPolicy.markHeadlessStart(
-            &payload,
-            agentArguments: AgentProcessIdentity.arguments(for: HookProcessIO.agentProcessIdentifier)
-        )
-    }
-    let enriched = ProviderHookEnricher.enrich(payload, provider: invocation.provider)
-    var answered = false
-    if var event = AgentHookEventMapper.map(
-        enriched.payload,
-        provider: invocation.provider,
-        permissionRequestRequiresUserInput: enriched.permissionRequestRequiresUserInput
-    ) {
-        if let preferredTask = enriched.preferredTask {
-            let shouldReplace = enriched.replaceExistingTask
-                || AgentTaskTitle.displayable(event.task ?? "") == nil
-            if shouldReplace {
-                event.task = preferredTask
-                if let titleSource = enriched.titleSource {
-                    var metadata = event.metadata ?? [:]
-                    metadata["titleSource"] = titleSource
-                    event.metadata = metadata
-                }
-            }
-        }
-        event.origin = HookProcessIO.origin()
-        stampSelfTest(&event)
-        if let rawURL = ProcessInfo.processInfo.environment["AGENTS_NOTCH_APPLICATION_URL"] {
-            event.applicationURL = URL(string: rawURL)
-        }
-        if invocation.answersFromNotch,
-           event.type == .waiting,
-           AgentReplyPolicy.canDecide(provider: invocation.provider),
-           AgentReplyPolicy.waitsForAnswer(
-            eventName: enriched.payload.hookEventName,
-            toolName: enriched.payload.toolName
-           ),
-           let pending = AgentReplyPromptBuilder.make(
-            payload: enriched.payload,
-            replyId: UUID()
-           ),
-           AgentReplyPolicy.shouldAwaitReply(pending)
-        {
-            event.pendingReply = pending
-            let waitingEvent = event
-            if let reply = UnixReplyClient.awaitReply(
-                id: pending.replyId,
-                socketURL: invocation.replySocketURL,
-                afterRegistration: {
-                    HookProcessIO.sendEvent(waitingEvent, to: invocation.socketURL)
-                }
-            ) {
-                logger.info("Delivered notch reply \(pending.kind.rawValue, privacy: .public) for session \(event.sessionId, privacy: .private)")
-                HookProcessIO.writeDecision(
-                    ProviderDecisionMapper.data(
-                        provider: invocation.provider,
-                        payload: enriched.payload,
-                        reply: reply
-                    )
-                )
-                answered = true
-            } else {
-                // The native provider prompt remains authoritative, but answer
-                // mode must never make the observer signal disappear.
-                logger.info("No notch reply in time; failing open for session \(event.sessionId, privacy: .private)")
-                event.pendingReply = nil
-                HookProcessIO.sendEvent(event, to: invocation.socketURL)
-            }
-        } else {
-            HookProcessIO.sendEvent(event, to: invocation.socketURL)
-        }
-    }
-    if var workflowEvent = enriched.workflowEvent {
-        stampSelfTest(&workflowEvent)
-        HookProcessIO.sendEvent(workflowEvent, to: invocation.socketURL)
-    }
-    if answered {
-        exit(EXIT_SUCCESS)
-    }
-} catch {
-    logger.error(
-        "Could not decode hook payload (\(input.count) bytes) for provider \(invocation.provider.rawValue, privacy: .public): \(String(describing: error), privacy: .public)"
-    )
-}
-HookProcessIO.writePassiveResponse(for: invocation.provider, eventName: invocation.eventName)
+FileHandle.standardOutput.write(output)

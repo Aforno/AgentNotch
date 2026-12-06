@@ -1,17 +1,16 @@
 # Provider hooks
 
 Provider hooks are passive observers by default. They do not make permission
-decisions, block tools, or inject context. The hook ignores `SIGPIPE`, drains
-stdin, decodes and enriches within bounds, sends an event when applicable,
-writes the provider's passive response, and exits 0 even if Agent Notch is not
-running.
+decisions, block tools, or inject context. The relay ignores `SIGPIPE`, forwards
+stdin to the app, prints the app's reply or the provider's passive response,
+and exits 0 even if Agent Notch is not running.
 
 Enabling Answer from the notch adds `--answer` and a 120-second timeout to
 Codex and Claude Code permission and elicitation handlers. Claude Code also gets
 narrow synchronous `PreToolUse` matchers for `AskUserQuestion` and
-`ExitPlanMode`; other tools keep a 5-second asynchronous observer. The hook
-waits for a `reply.sock` registration ACK before it sends the actionable waiting event. A notch click writes
-the provider decision JSON. If the app is unavailable or no answer arrives, the
+`ExitPlanMode`; other tools keep a 5-second asynchronous observer. The app holds
+the relay's connection while the prompt is open. A notch click writes the
+provider decision JSON. If the app is unavailable or no answer arrives, the
 hook writes the passive response and the provider shows its own prompt. Claude
 permission handlers become synchronous only while this setting is enabled.
 Grok, Gemini, Antigravity, Cursor, and OpenCode do not wait for a decision.
@@ -23,17 +22,17 @@ Cursor has no approval hook, and the OpenCode plugin does not wait.
 Passive stdout is provider-specific. Claude Code receives empty stdout.
 Antigravity Stop writes `{"decision":"stop"}`. The other integrated providers
 receive `{}` followed by a newline. Keep this in sync with
-`HookProcessIO.writePassiveResponse` and its tests.
+`HookRequest.passiveResponse` and its tests.
 
 ## Compatibility and enrichment
 
-- `AgentHookPayload` accepts snake_case and camelCase provider payloads,
+- `HookPayload` accepts snake_case and camelCase provider payloads,
   supported aliases such as `conversation_id`, and the tested date formats.
-- `HookEventName` is the only event alias table. `AgentHookEventMapper` is the
-  single event mapper. `ProviderEventPolicy` owns skip rules.
-- Codex maps plan and workflow tools, resolves titles from the last 4 MiB of
-  `session_index.jsonl`, and searches the transcript backward in 4 MiB chunks for
-  the matching turn only when a permission payload omits `approvals_reviewer`.
+- `HookEventName` is the only event alias table. `HookMapper.map` is the
+  single event mapper: one switch, with provider quirks as inline cases.
+- Codex maps plan and workflow tools, resolves titles from the last 8 MiB of
+  `session_index.jsonl`, and reads the transcript's last 8 MiB for the reviewer
+  only when a permission payload omits `approvals_reviewer`.
   Missing reviewer context leaves the request visible. Remove that
   bridge when Codex supplies the reviewer directly. `Interrupt` settles a user
   interrupt. Codex has no `StopCancelled` or `StopFailure` event.
@@ -56,9 +55,9 @@ receive `{}` followed by a newline. Keep this in sync with
   approval. Interactive sessions become visible on their first prompt:
   `sessionStart` fires when the CLI or a composer opens, and closing the
   terminal skips `sessionEnd`. Headless `agent -p` runs fire only
-  `sessionStart` and `sessionEnd`, so the relay reads the agent's argv and
+  `sessionStart` and `sessionEnd`, so the app reads the agent's argv and
   keeps a `--print` start visible. Cursor runs hooks through `$SHELL -c`; the
-  relay records the agent process past that wrapper, and the app settles
+  app records the agent process past that wrapper, and the app settles
   terminal-hosted Cursor sessions once that process exits (closed terminal
   mid-turn). A `SessionEnd` for a session the app never saw is dropped.
 - Gemini CLI Before/After lifecycle aliases map to the same protocol event
@@ -68,11 +67,11 @@ receive `{}` followed by a newline. Keep this in sync with
   `toolCall`) and omit the event name; the installed command passes `--event`.
   PreInvocation 0 becomes SessionStart. PostToolUse matchers use `.*` (`*` is
   not valid regex). Do not install PreToolUse: it is a permission gate.
-- OpenCode's generated plugin converts its events to `AgentHookPayload` first.
+- OpenCode's generated plugin converts its events to hook payloads first.
 
-Disk walks stay behind `ProviderHookEnricher`. Provider-owned reads are limited
-to title/hierarchy resolution, cold-start evidence, and the bounded Codex
-approval bridge above. They must never invent a live session.
+Disk walks stay in `ProviderContext`. Provider-owned reads are limited to
+title, hierarchy, and workflow resolution and the bounded Codex approval bridge
+above. They must never invent a live session.
 
 ## Observer configuration
 

@@ -1,0 +1,142 @@
+import AppKit
+import SwiftUI
+
+/// Everything known about one session: plan, workflows, relatives, files, and its event timeline.
+struct ActivityDetailView: View {
+    let session: AgentSession
+    let store: SessionStore
+    let onSelect: (String) -> Void
+
+    private var relatives: [(label: String, session: AgentSession)] {
+        let parent = store.session(session.parentSessionId).map { ("Parent", $0) }
+        let children = store.sessions.filter { $0.parentSessionId == session.id }.map { ($0.role, $0) }
+        return (parent.map { [$0] } ?? []) + children
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                header
+                if let plan = session.plan {
+                    StepList(title: plan.title?.nonEmpty ?? "Plan", trailing: "\(plan.completedCount)/\(plan.steps.count)",
+                             steps: plan.steps)
+                }
+                ForEach(session.workflows) { workflow in
+                    StepList(title: workflow.title, trailing: workflow.status.title, steps: workflow.steps)
+                }
+                if !relatives.isEmpty {
+                    section("Agent group", count: relatives.count) {
+                        ForEach(relatives, id: \.session.id) { relative in
+                            Button { onSelect(relative.session.id) } label: {
+                                HStack(spacing: 9) {
+                                    ProviderIcon(provider: relative.session.provider, size: 15)
+                                    Chip(text: relative.label)
+                                    Text(relative.session.displayTitle).foregroundStyle(Palette.secondaryText).lineLimit(1)
+                                    Spacer()
+                                    StateIndicator(state: relative.session.state, size: 8)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                if !session.recentFiles.isEmpty {
+                    section("Recent files", count: session.recentFiles.count) {
+                        ForEach(session.recentFiles, id: \.self) { path in
+                            Button { NSWorkspace.shared.open(URL(fileURLWithPath: path)) } label: {
+                                Label(URL(fileURLWithPath: path).lastPathComponent, systemImage: "doc")
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .help(path)
+                        }
+                    }
+                }
+                section("Recent events", count: session.events.count) {
+                    ForEach(Self.timeline(session.events), id: \.event.id) { row in
+                        let state = row.event.state
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            Image(systemName: state.symbol ?? "circle.fill").font(Fonts.footnoteEmphasis)
+                                .foregroundStyle(state.color).frame(width: 14)
+                            Text(row.event.timestamp, style: .time).font(Fonts.mono).foregroundStyle(Palette.tertiaryText)
+                                .frame(width: 54, alignment: .leading)
+                            Text(row.event.activity)
+                            Spacer(minLength: 8)
+                            if row.duration >= 1 {
+                                Text(Duration.seconds(row.duration.rounded()).formatted(.units(width: .narrow)))
+                                    .font(Fonts.footnote).foregroundStyle(Palette.tertiaryText).monospacedDigit()
+                            }
+                        }
+                    }
+                }
+            }
+            .font(Fonts.caption)
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 16) {
+                Text(session.displayTitle).font(Fonts.display).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                ForEach(OpenDestination.all(for: session)) { destination in
+                    Button { destination.open() } label: { Label(destination.title, systemImage: destination.systemImage) }
+                        .buttonStyle(.pill)
+                }
+            }
+            HStack(spacing: 6) {
+                ProviderIcon(provider: session.provider, size: 13)
+                Text(session.provider.displayName)
+                Text("·").foregroundStyle(Palette.quaternaryText)
+                StateIndicator(state: session.state, size: 8)
+                Text(session.state.displayName).foregroundStyle(session.state.color)
+                Text("·").foregroundStyle(Palette.quaternaryText)
+                ElapsedLabel(since: session.updatedAt, phrased: true)
+            }
+            .foregroundStyle(Palette.secondaryText)
+            Text(session.activity).font(Fonts.body).foregroundStyle(Palette.secondaryText)
+            if let cwd = session.cwd {
+                Label(cwd, systemImage: "folder").font(Fonts.mono).foregroundStyle(Palette.tertiaryText).textSelection(.enabled)
+            }
+        }
+    }
+
+    private func section(_ title: String, count: Int, @ViewBuilder content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            SectionLabel(title: title, trailing: "\(count)")
+            VStack(alignment: .leading, spacing: 9) { content() }.card()
+        }
+    }
+
+    /// Events newest first, with each tool call's start folded into its finish.
+    nonisolated static func timeline(_ events: [AgentEvent]) -> [(event: AgentEvent, duration: TimeInterval)] {
+        var rows: [(event: AgentEvent, duration: TimeInterval)] = []
+        var finishes: [String: Int] = [:]
+        for event in events {
+            if event.hook == .preToolUse {
+                let index: Int?
+                if let id = event.toolCallID {
+                    index = finishes.removeValue(forKey: id)
+                } else if let last = rows.last, last.event.toolCallID == nil, last.event.tool == event.tool,
+                          last.event.hook == .postToolUse || last.event.hook == .postToolUseFailure, last.duration == 0 {
+                    index = rows.indices.last
+                } else {
+                    index = nil
+                }
+                if let index {
+                    rows[index].duration = rows[index].event.timestamp.timeIntervalSince(event.timestamp)
+                    continue
+                }
+            }
+            if let id = event.toolCallID, event.hook == .postToolUse || event.hook == .postToolUseFailure {
+                finishes[id] = rows.count
+            }
+            rows.append((event, 0))
+        }
+        return rows
+    }
+}

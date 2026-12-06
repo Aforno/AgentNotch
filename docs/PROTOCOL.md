@@ -1,117 +1,80 @@
 # Local protocol
 
-Agent Notch receives events over an `AF_UNIX` stream socket at
-`~/.agentnotch/agent.sock`. Send one UTF-8 JSON object per line, then close the
-connection. The directory mode is `0700`, the socket mode is `0600`, and the
-maximum payload is 1 MiB.
+Provider hooks run the bundled relay, `~/.agentnotch/bin/agentnotch-hook`. The
+relay is deliberately dumb: it forwards the provider's stdin to the app and
+prints whatever the app answers. All provider knowledge (event mapping, prompts,
+decision JSON) lives in the app, so a relay never needs updating for a mapping
+change.
 
-Protocol version 1 carries `AgentEvent` values. Required fields are
-`protocolVersion`, `id`, `type`, `sessionId`, `provider`, and `timestamp`. Use
-`JSONEncoder.agentsNotch` and `JSONDecoder.agentsNotch`. Optional structured
-fields include `parentSessionId`, `agentRole`, `plan`, `workflowUpdate`,
-`origin`, and `pendingReply`.
+## Transport
 
-`applicationURL` is untrusted. The Open session action accepts it only when it
-uses HTTPS and its host belongs to the event's built-in provider. Codex threads
-instead use an app-owned `codex://threads/<thread-id>` URL. Child sessions use
-the parent thread ID. Roots use the canonical session ID only when Codex index
-evidence is present. Open terminal uses `origin` (`bundleIdentifier`,
-`terminalProgram`, `tty`, `terminalSessionIdentifier`) and ignores
-`applicationURL`.
+One `AF_UNIX` stream socket at `~/.agentnotch/agent.sock`. The directory mode is
+`0700` and the socket mode is `0600`, so only the same macOS user can connect.
+A second app instance refuses to bind while a live listener answers.
 
-| Type | Default state |
+Each hook invocation is one connection:
+
+1. The relay connects and writes one JSON line, a `HookRequest`, terminated by
+   `\n`. It keeps the connection open.
+2. The app writes the exact bytes the relay must print to the provider, then
+   closes the connection.
+3. The relay prints them, or the provider's passive response when the app is
+   unreachable, silent, or answers with nothing, and exits 0.
+
+```json
+{
+  "provider": "claude-code",
+  "event": null,
+  "answer": true,
+  "parentPID": 12345,
+  "environment": { "TERM_PROGRAM": "Apple_Terminal", "TTY": "/dev/ttys001" },
+  "payload": "<base64 of the provider's raw stdin>"
+}
+```
+
+- `provider` and `event` come from the relay's `--provider` and `--event`
+  flags. `event` names the hook when a provider's payload does not.
+- `answer` is `--answer`: the app may hold the connection until the user
+  decides.
+- `parentPID` and `environment` let the app find the terminal or app that
+  launched the agent. The relay forwards the keys in
+  `HookRequest.environmentKeys`, including `AGENTS_NOTCH_APPLICATION_URL`.
+  The app accepts HTTPS conversation links on the provider’s own domains.
+- `payload` is at most 1 MiB. For larger inputs the relay drains stdin and
+  returns the provider’s passive response.
+
+## Answers
+
+When `answer` is set, the provider can take a decision (Codex and Claude Code),
+the event waits for the user, and Answer from the notch is on, the app holds
+the connection instead of answering at once. The notch shows the prompt. A
+click writes the provider's decision JSON (`hookSpecificOutput`) and closes the
+connection.
+
+If the relay hangs up first, the app drops the prompt. The relay gives up after
+110 seconds, 10 seconds inside Claude Code's 120-second hook budget, and prints
+the passive response so the provider shows its own prompt. Turning on Privacy
+mode or disabling Answer from the notch releases held hooks immediately.
+
+## Passive responses
+
+What a relay prints when the app has nothing to say
+(`HookRequest.passiveResponse`):
+
+| Provider | Output |
 | --- | --- |
-| `agent.started` | `starting` |
-| `agent.activity` | `running` |
-| `agent.tool.started` | `executingTool` |
-| `agent.tool.completed` | `running` |
-| `agent.file.changed` | `editing` |
-| `agent.waiting` | `waitingForUser` |
-| `agent.completed` | `completed` |
-| `agent.failed` | `failed` |
+| Claude Code | empty |
+| Antigravity `Stop` | `{"decision":"stop"}` and a newline |
+| Everything else | `{}` and a newline |
 
-Session IDs are `provider:nativeId`; subagents append `:agentId`. Hook mappers
-must never send an unprefixed provider session ID into the reducer.
+## Sessions
 
-An `agent.waiting` event may include `pendingReply`. It carries `replyId`,
-`kind` (`permission`, `question`, `plan`, or `elicitation`), `prompt`, optional
-`detail`, `options`, provider-specific `questions`, and `grants`. Without `pendingReply`, the notch only shows
-the waiting state. The hook that created `replyId` waits on
-`~/.agentnotch/reply.sock` for a registration ACK and one `AgentReply` line.
-The app tracks simultaneous replies by `replyId`. If the app is unavailable
-or no reply arrives within 120 seconds, the provider shows its own prompt.
+The app maps each payload to an `AgentEvent` (`HookMapper`). Session IDs are
+`provider:nativeId`, and subagents append `:agentId`. Events from the same
+session fold into one `AgentSession` (`AgentSession.apply`). The fold tolerates
+the out-of-order delivery that concurrent hooks produce. History is stored in
+`~/Library/Application Support/AgentNotch/sessions-v2.json`.
 
-## Reply channel
-
-The reply channel is a second `AF_UNIX` stream socket at
-`~/.agentnotch/reply.sock` (directory mode `0700`, socket mode `0600`). A hook
-process that wants an answer from the notch follows this order — registration
-must complete before the waiting event is announced, or the notch can offer an
-answer button for a waiter nobody will wake:
-
-1. Connect and send one UTF-8 JSON hello line:
-
-   ```json
-   {"replyId":"<UUID>"}
-   ```
-
-2. Read one ack line. `registered: true` means the app will route a decision to
-   this connection; anything else means hang up and fail open:
-
-   ```json
-   {"registered":true}
-   ```
-
-3. Only after the ack, send the `agent.waiting` event (with its `pendingReply`
-   carrying the same `replyId`) over `agent.sock`.
-
-4. Block on the reply socket. When the user answers, exactly one `AgentReply`
-   line arrives, then the server closes the connection:
-
-   ```json
-   {"replyId":"<UUID>","decision":"allow","optionId":null,"answers":null}
-   ```
-
-   `decision` is one of `deny`, `allow`, `option`, or `cancel`. `optionId` is
-   set only for `.option`; `answers` maps Claude question text to selected
-   option labels.
-
-Timing contract: the hook's own provider timeout must stay authoritative. The
-bundled relay gives up 10 seconds before Claude Code's 120-second hook budget
-so it can still print its passive response and exit 0. If you implement this
-channel yourself, reserve headroom the same way.
-
-`AgentHookPayload` is a compatibility decoder, not a protocol version. It accepts
-the provider payload formats that `AgentHookEventMapper` converts into protocol
-v1 `AgentEvent` values. Existing senders do not need optional structured fields.
-
-## Adding your own provider
-
-Any local tool can appear in the notch without changes to Agent Notch: send
-protocol v1 `AgentEvent` lines directly over `~/.agentnotch/agent.sock`. This
-is the same channel the built-in hooks use.
-
-1. Pick a stable provider id (`provider` field). It keys sessions, filters, and
-   history; session IDs must be namespaced as `<provider>:<nativeId>` so they
-   cannot collide with other tools.
-2. Emit lifecycle events as work happens:
-   - `agent.started` when your agent begins a session.
-   - `agent.activity` / `agent.tool.started` / `agent.tool.completed` /
-     `agent.file.changed` while running. Keep them small and frequent-ish;
-     they drive the live state indicator and timeline.
-   - `agent.waiting` when the user must act. Include `pendingReply` if you can
-     honor a decision (see the reply channel above); omit it for pure status.
-   - `agent.completed` or `agent.failed` when done.
-3. Set `workingDirectory` so the session groups under the right project, and
-   `timestamp` (ISO 8601) on every event. Events with future timestamps are
-   clamped on ingest.
-   When tool lifecycle events expose a stable call identifier, place it in
-   `metadata.toolCallId` so Activity Center can pair start and completion even
-   when another event arrives between them.
-4. Encode with the same conventions as `JSONEncoder.agentsNotch`: one JSON
-   object per line, sorted keys optional, dates as ISO 8601 strings. Payloads
-   over 1 MiB are rejected.
-
-Reference implementations live in `Sources/AgentsNotchCore/Protocol/`
-(`AgentHookEventMapper` converts each supported provider's native payloads into
-these events) and the bundled relay in `Sources/AgentsNotchHook/`.
+The protocol is internal between the app and its own relay. Both ship in the
+same bundle. At launch the app refreshes the installed integrations and copies
+the bundled relay if its contents have changed. Third-party tools are not a supported sender.

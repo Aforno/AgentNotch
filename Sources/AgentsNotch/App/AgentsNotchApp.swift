@@ -1,176 +1,108 @@
 import AppKit
-import Foundation
 import SwiftUI
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let runtime = AppRuntime()
-    private let instanceCoordinator = AppInstanceCoordinator(
-        ownershipLock: FileInstanceOwnershipLock()
-    )
-    private var panelController: NotchPanelController?
-    private var activityCenterWindowController: ActivityCenterWindowController?
-    private var onboardingWindowController: OnboardingWindowController?
-    private var settingsWindowController: SettingsWindowController?
-    private var globalShortcutController: GlobalActivityShortcutController?
-    private var recoveryStatusItem: SurfaceRecoveryStatusItem?
-    private var handsOffLaunch = false
-    private var monitorsActivity = false
-    private var canPresentWindows = false
-    private var pendingActivationRequest = false
+    private var panel: NotchPanelController?
+    private var windows: [String: NotchAppWindowController] = [:]
+    private var shortcut: GlobalShortcut?
+    private static let activateNotification = Notification.Name("com.afonsoferreira.AgentNotch.activate")
 
-    func applicationWillFinishLaunching(_ notification: Notification) {
-        // Listen before the handoff decision so a slightly later peer can still
-        // wake this process. The dying process stops observing immediately.
-        instanceCoordinator.startReceiving { [weak self] in
-            self?.handleExistingInstanceActivation()
-        }
-        handsOffLaunch = instanceCoordinator.handOffIfNeeded()
-        if handsOffLaunch {
-            instanceCoordinator.stopReceiving()
-        }
-    }
-
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        guard !handsOffLaunch else {
+    func applicationDidFinishLaunching(_: Notification) {
+        // One instance owns the socket: a second launch wakes the first and quits.
+        let bundleID = Bundle.main.bundleIdentifier ?? ""
+        let current = NSRunningApplication.current
+        if let existing = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first(where: {
+            $0 != current && ($0.launchDate ?? .distantPast) < (current.launchDate ?? .distantFuture)
+        }) {
+            DistributedNotificationCenter.default().postNotificationName(
+                Self.activateNotification, object: String(existing.processIdentifier), deliverImmediately: true
+            )
             NSApp.terminate(nil)
             return
         }
+        DistributedNotificationCenter.default().addObserver(
+            forName: Self.activateNotification, object: String(current.processIdentifier), queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.runtime.openActivityCenter() }
+        }
 
         AppPreferences.registerDefaults()
-
         NSApp.setActivationPolicy(.accessory)
-        ProcessInfo.processInfo.disableAutomaticTermination(
-            "Agent Notch monitors local agent activity"
-        )
-        monitorsActivity = true
+        runtime.route = { [weak self] in self?.show($0) }
         let panel = NotchPanelController(runtime: runtime)
-        panelController = panel
-        runtime.panelController = panel
-        runtime.openActivityCenterHandler = { [weak self] in self?.showActivityCenter() }
-        runtime.openOnboardingHandler = { [weak self] in self?.showOnboarding() }
-        runtime.openSettingsHandler = { [weak self] pane in self?.showSettings(pane: pane) }
-        let shortcutController = GlobalActivityShortcutController { [weak self] in
-            self?.runtime.openActivityCenter()
-        }
-        globalShortcutController = shortcutController
-        runtime.updateGlobalShortcutHandler = { [weak shortcutController] rawValue in
-            shortcutController?.configure(rawValue: rawValue)
-        }
-        shortcutController.configure(
-            rawValue: UserDefaults.standard.string(forKey: AppPreferences.Key.globalActivityShortcut)
-                ?? GlobalActivityShortcut.off.rawValue
-        )
+        self.panel = panel
+        runtime.panel = panel
+        let shortcut = GlobalShortcut { [weak self] in self?.runtime.openActivityCenter() }
+        self.shortcut = shortcut
+        runtime.shortcutChanged = { shortcut.register($0) }
         panel.show()
-
-        // The notch surface is the only built-in affordance for reaching this
-        // accessory app. When it is unavailable (notch disabled, non-notch Mac),
-        // keep a menu bar item alive as the recovery entry point.
-        recoveryStatusItem = SurfaceRecoveryStatusItem(runtime: runtime)
-        panel.onSurfaceAvailabilityChanged = { [weak self] isAvailable in
-            self?.recoveryStatusItem?.updateAvailability(isSurfaceAvailable: isAvailable)
-        }
-
-        Task { await runtime.start() }
+        runtime.start()
         if !UserDefaults.standard.bool(forKey: AppPreferences.Key.hasCompletedOnboarding) {
-            showOnboarding()
-        }
-        canPresentWindows = true
-        if pendingActivationRequest {
-            pendingActivationRequest = false
-            showActivityCenter()
+            show(.onboarding)
         }
     }
 
-    func applicationWillTerminate(_ notification: Notification) {
-        instanceCoordinator.stopReceiving()
-        guard monitorsActivity else { return }
+    func applicationWillTerminate(_: Notification) {
         runtime.stop()
-        ProcessInfo.processInfo.enableAutomaticTermination(
-            "Agent Notch monitors local agent activity"
-        )
-        monitorsActivity = false
     }
 
-    func applicationShouldHandleReopen(
-        _ sender: NSApplication,
-        hasVisibleWindows flag: Bool
-    ) -> Bool {
-        showActivityCenter()
+    func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows _: Bool) -> Bool {
+        runtime.openActivityCenter()
         return true
     }
 
-    private func handleExistingInstanceActivation() {
-        guard !handsOffLaunch else { return }
-        guard canPresentWindows else {
-            pendingActivationRequest = true
-            return
+    private func show(_ route: Route) {
+        let (key, controller): (String, () -> NotchAppWindowController) = switch route {
+        case .activityCenter:
+            ("activity", { NotchAppWindowController(title: "Activity", size: CGSize(width: 980, height: 640)) {
+                ActivityCenterView(runtime: self.runtime)
+            } })
+        case .settings:
+            ("settings", { NotchAppWindowController(title: "Settings", size: CGSize(width: 620, height: 560)) {
+                SettingsView(runtime: self.runtime)
+            } })
+        case .onboarding:
+            ("onboarding", { NotchAppWindowController(title: "Welcome to Agent Notch", size: CGSize(width: 560, height: 620)) {
+                OnboardingView(runtime: self.runtime) { self.windows["onboarding"]?.close() }
+            } })
         }
-        showActivityCenter()
-    }
-
-    private func showActivityCenter() {
-        let controller = activityCenterWindowController ?? ActivityCenterWindowController(runtime: runtime)
-        controller.onClose = { [weak self] in self?.activityCenterWindowController = nil }
-        activityCenterWindowController = controller
-        controller.show()
-    }
-
-    private func showOnboarding() {
-        let controller = onboardingWindowController ?? OnboardingWindowController(runtime: runtime)
-        controller.onClose = { [weak self] in self?.onboardingWindowController = nil }
-        onboardingWindowController = controller
-        controller.show()
-    }
-
-    private func showSettings(pane: SettingsPane? = nil) {
-        let controller = settingsWindowController ?? SettingsWindowController(runtime: runtime)
-        controller.onClose = { [weak self] in self?.settingsWindowController = nil }
-        settingsWindowController = controller
-        controller.show(pane: pane)
+        let window = windows[key] ?? controller()
+        window.onClose = { [weak self] in self?.windows[key] = nil }
+        windows[key] = window
+        window.show()
     }
 }
 
 @main
 struct AgentsNotchApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
     var body: some Scene {
-        // Host for app commands only. The visible Settings window is
-        // SettingsWindowController so the title bar stays the same chrome
-        // as Activity Center.
-        Settings {
-            EmptyView()
+        // The notch can be hidden (disabled, or no notch and no virtual one);
+        // the menu bar item is then the way back in.
+        MenuBarExtra("Agent Notch", systemImage: "rectangle.badge.minus", isInserted: Binding(
+            get: { delegate.runtime.surfaceHidden }, set: { _ in }
+        )) {
+            Button("Open Activity Center") { delegate.runtime.openActivityCenter() }
+            Button("Settings…") { delegate.runtime.openSettings() }
+            Button("Show Setup") { delegate.runtime.route(.onboarding) }
+            Divider()
+            Button("Quit Agent Notch") { NSApp.terminate(nil) }
         }
         .commands {
             CommandGroup(replacing: .appSettings) {
-                Button("Settings…") {
-                    appDelegate.runtime.openSettings()
-                }
-                .keyboardShortcut(",", modifiers: [.command])
+                Button("Settings…") { delegate.runtime.openSettings() }.keyboardShortcut(",")
             }
             CommandGroup(after: .appInfo) {
-                Button("Check for Updates…") {
-                    appDelegate.runtime.updates.check()
-                }
+                Button("Check for Updates…") { delegate.runtime.updates.check() }
             }
-
             CommandMenu("Agents") {
-                Button("Open Activity Center") {
-                    appDelegate.runtime.openActivityCenter()
-                }
-                .keyboardShortcut("1", modifiers: [.command])
-
-                Button("Find Sessions…") {
-                    appDelegate.runtime.focusActivitySearch()
-                }
-                .keyboardShortcut("f", modifiers: [.command])
-
-                Button("Show Setup") {
-                    appDelegate.runtime.openOnboarding()
-                }
+                Button("Open Activity Center") { delegate.runtime.openActivityCenter() }.keyboardShortcut("1")
+                Button("Find Sessions…") { delegate.runtime.openActivityCenter(search: true) }.keyboardShortcut("f")
+                Button("Show Setup") { delegate.runtime.route(.onboarding) }
             }
         }
     }
-
 }

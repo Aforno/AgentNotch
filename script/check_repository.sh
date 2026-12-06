@@ -126,20 +126,64 @@ if rg -n --hidden \
   exit 1
 fi
 
-# UI code draws colours and type from NotchWindowStyle.swift. Raw white
-# opacities, literal font sizes, and system hues drift into near-duplicate
-# greys and one-off sizes, so they are allowed only in that file.
+# UI code draws colours and type from Theme.swift. Raw white opacities,
+# literal font sizes, and system hues drift into near-duplicate greys and
+# one-off sizes, so they are allowed only in that file.
 style_matches="$(
   rg -n \
     -g '*.swift' \
-    -g '!NotchWindowStyle.swift' \
+    -g '!Theme.swift' \
     '\.system\(size: *[0-9]|white\.opacity\(|Color\.accentColor|[(: ]\.(orange|green|red|blue)\b' \
     Sources/AgentsNotch/UI \
     || true
 )"
 if [[ -n "$style_matches" ]]; then
   printf '%s\n' "$style_matches"
-  echo "raw colour or font size in UI code; use NotchWindowPalette / NotchWindowFont" >&2
+  echo "raw colour or font size in UI code; use Palette / Fonts from Theme.swift" >&2
+  exit 1
+fi
+
+# Guardrails against the shortcuts generated code reaches for. Each rule names
+# the failure it prevents; fix the code rather than widening the pattern.
+lint_failed=0
+lint() {
+  local message="$1"
+  shift
+  local matches
+  matches="$(rg -n "$@" Sources Tests || true)"
+  if [[ -n "$matches" ]]; then
+    printf '%s\n' "$matches"
+    echo "lint: $message" >&2
+    lint_failed=1
+  fi
+}
+lint "crash shortcuts: handle the failure instead of try!/as!/force unwrap/fatalError" \
+  -P 'try!|as!|[\w)\]]!(\.|\s|\)|,|$)|\bfatalError\(|\bpreconditionFailure\('
+lint "debug output left in: use os.Logger or remove it" -P '^\s*(print|debugPrint|dump|NSLog)\('
+lint "unfinished stub" -P '\b(TODO|FIXME|HACK|XXX)\b|not implemented'
+lint "swallowed error: an empty catch hides failures" -U 'catch\s*\{\s*\}'
+lint "commented-out code: delete it, git remembers" \
+  -P '^\s*//\s*(let|var|func|guard|return|import|self\.)\b'
+lint "type erasure: keep concrete types (AnyView, as Any)" -P '\bAnyView\b|\bas Any\b'
+lint "timing hack: wait on an event, not a clock" -P '\basyncAfter\(|Thread\.sleep|\busleep\('
+lint "unsafe concurrency escape needs a justification comment on the line above" \
+  -P --multiline '^(?!\s*///?.*\n)[^\n]*\n[^\n]*(@unchecked Sendable|nonisolated\(unsafe\))'
+if rg -q -w protocol -g '*.swift' Sources; then
+  python3 script/check_protocols.py || lint_failed=1
+fi
+long_files="$(find Sources Tests -name '*.swift' -exec awk 'END { if (NR > 400) print FILENAME ": " NR " lines" }' {} \;)"
+if [[ -n "$long_files" ]]; then
+  printf '%s\n' "$long_files"
+  echo "lint: files stay under 400 lines; split by responsibility" >&2
+  lint_failed=1
+fi
+long_lines="$(find Sources Tests -name '*.swift' -exec awk 'length > 150 { print FILENAME ":" FNR }' {} \;)"
+if [[ -n "$long_lines" ]]; then
+  printf '%s\n' "$long_lines"
+  echo "lint: lines stay under 150 columns" >&2
+  lint_failed=1
+fi
+if [[ "$lint_failed" -ne 0 ]]; then
   exit 1
 fi
 
