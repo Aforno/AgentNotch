@@ -104,7 +104,7 @@ struct SettingsView: View {
             Toggle("Animate transitions", isOn: $animations)
         }
         SettingsSection("System") {
-            Toggle("Launch at login", isOn: Binding(get: { launchAtLogin }, set: setLaunchAtLogin))
+            Toggle("Launch at login", isOn: Binding(get: { launchAtLogin }, set: { setLaunchAtLogin($0) }))
             Picker("Global activity shortcut", selection: $shortcut) {
                 ForEach(GlobalShortcutChoice.allCases) { Text($0.title).tag($0) }
             }
