@@ -37,8 +37,9 @@ enum HookMapper {
             events.append(event)
         }
         if var workflow = context.workflowEvent {
-            // A turn end already settled the session; stale on-disk status must not reopen it.
-            if payload.hook?.isTurnEnd == true || payload.hook == .sessionEnd, workflow.state.isActive {
+            // A turn end that settled the session wins over stale on-disk status. A nested
+            // subagent's turn end maps to no event, so the parent's live workflow stands.
+            if events.first?.state.isTerminal == true, workflow.state.isActive {
                 workflow.state = .completed
             }
             events.append(workflow)

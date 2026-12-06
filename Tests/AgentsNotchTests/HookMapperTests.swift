@@ -118,6 +118,23 @@ struct HookMapperTests {
         #expect(mapped.events.map(\.state) == [.thinking])
     }
 
+    @Test func grokSubagentStopLeavesTheParentWorkflowRunning() throws {
+        let fixture = home.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: fixture) }
+        let run = fixture.appendingPathComponent(".grok/sessions/%2Fproject/s/workflows/run")
+        try FileManager.default.createDirectory(at: run, withIntermediateDirectories: true)
+        try Data(#"{"state":{"run_id":"run","name":"Review","status":"running"}}"#.utf8).write(to: run.appendingPathComponent("state.json"))
+        func intake(_ event: String, _ json: String) throws -> HookIntake {
+            try #require(HookMapper.intake(HookRequest(provider: "grok", event: event, answer: false, parentPID: 0,
+                                                       environment: [:], payload: Data(json.utf8)), home: fixture))
+        }
+
+        let nested = try intake("Stop", #"{"session_id":"s","cwd":"/project","agent_type":"reviewer"}"#)
+        #expect(nested.events.map(\.state) == [.running])
+        let parent = try intake("Stop", #"{"session_id":"s","cwd":"/project"}"#)
+        #expect(parent.events.map(\.state) == [.completed, .completed])
+    }
+
     @Test func grokCompatibilityCallbackResumesWithAnEmptyNativeConfig() throws {
         let fixture = home.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: fixture) }
