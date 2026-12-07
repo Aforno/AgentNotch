@@ -42,6 +42,27 @@ struct HookMapperTests {
         #expect(intake(#"{"hook_event_name":"Stop","session_id":"s"}"#, provider: "nope") == nil)
     }
 
+    @Test func unreadableHooksAreReportedAsDrift() throws {
+        func report(_ json: String, provider: String = "claude-code") -> UnrecognizedHook? {
+            let request = HookRequest(provider: provider, event: nil, answer: false, parentPID: 0, environment: [:],
+                                      payload: Data(json.utf8))
+            return HookMapper.unrecognized(request, intake: HookMapper.intake(request, home: home), home: home)
+        }
+        #expect(report(#"{"hook_event_name":"Stop","session_id":"s"}"#) == nil)
+        #expect(try #require(report(#"{"hook_event_name":"PreCompact","session_id":"s"}"#)).event == "PreCompact")
+        #expect(try #require(report(#"{"hook_event_name":"Stop","sessionKey":"s"}"#)).event == "Stop without a session id")
+        #expect(try #require(report("not json", provider: "cursor")).provider == .cursor)
+        #expect(report(#"{"hook_event_name":"Stop"}"#, provider: "nope") == nil)
+    }
+
+    @Test func everyInstalledEventIsOneTheMapperKnows() {
+        for provider in AgentProvider.allCases {
+            for event in provider.hooks.events {
+                #expect(HookEventName(alias: event) != nil, "\(provider.displayName) installs \(event)")
+            }
+        }
+    }
+
     @Test func permissionRequestHoldsOnlyInAnswerMode() throws {
         let json = #"{"hook_event_name":"PermissionRequest","session_id":"s","tool_name":"Bash","tool_input":{"command":"rm -rf build"}}"#
         #expect(try #require(intake(json)).prompt == nil)

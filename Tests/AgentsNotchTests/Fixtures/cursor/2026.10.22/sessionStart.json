@@ -1,0 +1,14 @@
+{
+  "conversation_id": "a01f153c-a6c0-4e79-a625-e587834da54a",
+  "cursor_version": "2026.10.22-27dcf5f",
+  "generation_id": "a01f153c-a6c0-4e79-a625-e587834da54a",
+  "hook_event_name": "sessionStart",
+  "is_background_agent": false,
+  "model": "default",
+  "session_id": "a01f153c-a6c0-4e79-a625-e587834da54a",
+  "transcript_path": "/Users/me/.transcripts/session.jsonl",
+  "user_email": "me@example.com",
+  "workspace_roots": [
+    "/Users/me/project"
+  ]
+}

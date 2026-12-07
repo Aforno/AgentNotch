@@ -21,6 +21,9 @@ final class Integrations {
 
     private(set) var status: [AgentProvider: Status] = [:]
     private(set) var busy: Set<AgentProvider> = []
+    /// The latest hook each provider sent that Agent Notch could not read. Memory only:
+    /// payloads can hold prompt text, so they are never written to disk.
+    private(set) var unrecognized: [AgentProvider: UnrecognizedHook] = [:]
     @ObservationIgnored let installer: HookInstaller
 
     init(installer: HookInstaller = HookInstaller()) {
@@ -33,6 +36,10 @@ final class Integrations {
     func noteEvent(from provider: AgentProvider) {
         guard status(of: provider).isInstalled else { return }
         status[provider] = .connected(lastEvent: Date())
+    }
+
+    func noteUnrecognized(_ hook: UnrecognizedHook) {
+        unrecognized[hook.provider] = hook
     }
 
     /// Rewrites installed hooks for the current relay and answer mode.
@@ -56,7 +63,9 @@ final class Integrations {
         do {
             let installed = try await work(installer)
             switch (installed, status(of: provider)) {
-            case (false, _): status[provider] = .notInstalled
+            case (false, _):
+                status[provider] = .notInstalled
+                unrecognized[provider] = nil
             case (true, .connected): break
             case (true, _): status[provider] = .awaitingEvent
             }

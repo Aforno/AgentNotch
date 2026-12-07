@@ -99,7 +99,9 @@ final class AppRuntime {
     /// Binds the socket, retrying with backoff while another process holds it.
     private func listen() async {
         let server = HookServer(url: socketURL, handler: { [weak self] request in
-            Self.respond(to: request) { intake in Task { @MainActor in self?.receive(intake) } }
+            Self.respond(to: request,
+                         publish: { intake in Task { @MainActor in self?.receive(intake) } },
+                         report: { hook in Task { @MainActor in self?.integrations.noteUnrecognized(hook) } })
         }, onHangUp: { [weak self] id in
             Task { @MainActor in self?.hangUp(id) }
         })
@@ -119,12 +121,15 @@ final class AppRuntime {
     }
 
     /// Runs on the server's queue: map the hook, then either answer passively
-    /// or hold the connection for the user's decision.
+    /// or hold the connection for the user's decision. Hooks it cannot read go to `report`.
     nonisolated private static func respond(
-        to request: HookRequest, publish: @escaping @Sendable (HookIntake) -> Void
+        to request: HookRequest, publish: @escaping @Sendable (HookIntake) -> Void,
+        report: @Sendable (UnrecognizedHook) -> Void
     ) -> (response: HookServer.Response, publish: @Sendable () -> Void) {
         let passive = HookRequest.passiveResponse(provider: request.provider, event: request.event)
-        guard var intake = HookMapper.intake(request) else { return (.reply(passive), {}) }
+        let mapped = HookMapper.intake(request)
+        if let unrecognized = HookMapper.unrecognized(request, intake: mapped) { report(unrecognized) }
+        guard var intake = mapped else { return (.reply(passive), {}) }
         if !answersFromNotch, intake.prompt != nil {
             intake.prompt = nil
             intake.events[0].pendingReply = nil
