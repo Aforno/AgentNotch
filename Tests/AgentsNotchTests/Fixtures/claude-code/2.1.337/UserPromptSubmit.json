@@ -1,0 +1,10 @@
+{
+  "cwd": "/Users/me/project",
+  "hook_event_name": "UserPromptSubmit",
+  "permission_mode": "default",
+  "prompt": "Run the shell command: ls. Then reply with the single word done.",
+  "prompt_id": "2f9487ff-0199-43d0-bf3b-8beac5c5faf2",
+  "scratchpad_dir": "/tmp/scratchpad",
+  "session_id": "63de7695-669d-450c-821d-2b23a34f0327",
+  "transcript_path": "/Users/me/.transcripts/session.jsonl"
+}

@@ -42,6 +42,7 @@ let package = Package(
                 "AgentsNotchHook",
                 .product(name: "Sparkle", package: "Sparkle"),
             ],
+            resources: [.copy("Fixtures")],
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
     ]

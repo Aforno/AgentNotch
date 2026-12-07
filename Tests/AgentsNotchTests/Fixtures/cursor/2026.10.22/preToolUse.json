@@ -1,0 +1,21 @@
+{
+  "conversation_id": "a01f153c-a6c0-4e79-a625-e587834da54a",
+  "cursor_version": "2026.10.22-27dcf5f",
+  "cwd": "/Users/me/project",
+  "generation_id": "a01f153c-a6c0-4e79-a625-e587834da54a",
+  "hook_event_name": "preToolUse",
+  "model": "default",
+  "session_id": "a01f153c-a6c0-4e79-a625-e587834da54a",
+  "tool_input": {
+    "command": "ls",
+    "cwd": "",
+    "timeout": 30000
+  },
+  "tool_name": "Shell",
+  "tool_use_id": "b13395d9-6efb-4a25-b996-d10645d033ec",
+  "transcript_path": "/Users/me/.transcripts/session.jsonl",
+  "user_email": "me@example.com",
+  "workspace_roots": [
+    "/Users/me/project"
+  ]
+}

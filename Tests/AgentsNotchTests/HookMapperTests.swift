@@ -42,6 +42,46 @@ struct HookMapperTests {
         #expect(intake(#"{"hook_event_name":"Stop","session_id":"s"}"#, provider: "nope") == nil)
     }
 
+    @Test func unreadableHooksAreReportedAsDrift() throws {
+        func report(_ json: String, provider: String = "claude-code") -> UnrecognizedHook? {
+            HookMapper.read(HookRequest(provider: provider, event: nil, answer: false, parentPID: 0, environment: [:],
+                                        payload: Data(json.utf8)), home: home).unrecognized
+        }
+        #expect(report(#"{"hook_event_name":"Stop","session_id":"s"}"#) == nil)
+        let unknown = try #require(report(#"{"hook_event_name":"PreCompact","session_id":"s"}"#))
+        #expect(unknown.problem == .unknownEvent && unknown.summary == "Unknown event PreCompact")
+        let numeric = try #require(report(#"{"hook_event_name":"Stop","session_id":42}"#))
+        #expect(numeric.problem == .unreadablePayload && numeric.summary == "Couldn't read a Stop payload")
+        #expect(try #require(report("not json", provider: "cursor")).provider == .cursor)
+        #expect(report(#"{"hook_event_name":"Stop"}"#, provider: "nope") == nil)
+    }
+
+    @MainActor @Test func driftReportsClearOnACleanReadOrAUserReset() async {
+        let integrations = Integrations(installer: HookInstaller(home: home, bundledRelay: nil))
+        let stale = UnrecognizedHook(provider: .claudeCode, event: "Stop", problem: .unreadablePayload, payload: Data())
+        integrations.noteUnrecognized(stale)
+        integrations.noteEvent(from: .claudeCode, hook: .preToolUse)
+        #expect(integrations.unrecognized[.claudeCode] != nil)
+        integrations.noteEvent(from: .claudeCode, hook: .stop)
+        #expect(integrations.unrecognized[.claudeCode] == nil)
+
+        integrations.noteUnrecognized(UnrecognizedHook(provider: .claudeCode, event: "PreCompact", problem: .unknownEvent, payload: Data()))
+        integrations.noteEvent(from: .claudeCode, hook: .stop)
+        #expect(integrations.unrecognized[.claudeCode]?.event == "PreCompact")
+        await integrations.uninstall(.claudeCode)
+        #expect(integrations.unrecognized[.claudeCode] == nil)
+        integrations.noteUnrecognized(stale)
+        #expect(integrations.unrecognized[.claudeCode] == nil)
+    }
+
+    @Test func everyInstalledEventIsOneTheMapperKnows() {
+        for provider in AgentProvider.allCases {
+            for event in provider.hooks.events {
+                #expect(HookEventName(alias: event) != nil, "\(provider.displayName) installs \(event)")
+            }
+        }
+    }
+
     @Test func permissionRequestHoldsOnlyInAnswerMode() throws {
         let json = #"{"hook_event_name":"PermissionRequest","session_id":"s","tool_name":"Bash","tool_input":{"command":"rm -rf build"}}"#
         #expect(try #require(intake(json)).prompt == nil)

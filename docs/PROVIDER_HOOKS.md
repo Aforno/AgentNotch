@@ -73,6 +73,21 @@ Disk walks stay in `ProviderContext`. Provider-owned reads are limited to
 title, hierarchy, and workflow resolution and the bounded Codex approval bridge
 above. They must never invent a live session.
 
+## Format drift
+
+Providers change their hook formats without notice. When a hook arrives from an
+observed provider with an event name Agent Notch does not know, or with JSON it
+cannot decode, Settings → Integrations shows the problem on that provider's row
+with a Copy payload action. The payload stays in memory only. A clean read of
+the same event clears an undecodable-payload report; installing or removing the
+provider clears either kind.
+
+`Tests/AgentsNotchTests/Fixtures/<provider>/<version>/<event>.json` holds real
+captured payloads, scrubbed of paths and emails. Every fixture must stay
+readable, and `ProviderFixtureTests` pins what the important ones map to. When a
+provider changes its format, add a folder for the new version instead of
+editing an old one.
+
 ## Observer configuration
 
 | Provider | Configuration |

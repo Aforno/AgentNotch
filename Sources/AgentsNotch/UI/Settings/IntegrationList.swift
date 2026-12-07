@@ -29,6 +29,9 @@ struct IntegrationList: View {
                 if status.isInstalled, let instructions = provider.hooks.trustInstructions {
                     Text(instructions).font(Fonts.caption).foregroundStyle(Palette.attention)
                 }
+                if let hook = integrations.unrecognized[provider] {
+                    UnrecognizedLine(hook: hook)
+                }
             }
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -44,6 +47,29 @@ struct IntegrationList: View {
         }
         .disabled(integrations.busy.contains(provider))
         .padding(.vertical, 10)
+    }
+}
+
+/// "Unknown event PreCompact · 2m ago  Copy payload": a sign the provider changed its
+/// hook format. The copied text is meant for a bug report.
+private struct UnrecognizedLine: View {
+    let hook: UnrecognizedHook
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Text(hook.summary).foregroundStyle(Palette.attention)
+            Text("·").foregroundStyle(Palette.tertiaryText)
+            ElapsedLabel(since: hook.receivedAt, phrased: true)
+            Button("Copy payload") {
+                let report = "Agent Notch could not read this \(hook.provider.displayName) hook (\(hook.summary)):\n\n"
+                    + String(decoding: hook.payload, as: UTF8.self)
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(report, forType: .string)
+            }
+            .buttonStyle(.link)
+            .help("The payload can include prompt text. Review it before sharing.")
+        }
+        .font(Fonts.footnote)
     }
 }
 

@@ -6,7 +6,16 @@ use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Settings → Integrations shows when a provider sends a hook Agent Notch cannot
+  read, usually a sign that the provider changed its hook format. Copy payload
+  puts it on the clipboard for a bug report.
+
 ### Changed
+
+- Nightly and release builds use macOS 26 runners, so shipped apps link
+  against the macOS 26 SDK.
 
 - The hook relay is now a dumb pipe. It forwards the provider's stdin over one
   socket (`agent.sock`) and prints the app's reply. Answers use the same

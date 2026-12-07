@@ -38,7 +38,7 @@ jobs:
         run: ./script/check_repository.sh
 
       - name: Audit Homebrew cask
-        if: matrix.os == 'macos-15'
+        if: matrix.os == 'macos-26'
         run: |
           set -euo pipefail
           TAP="$(brew --repository)/Library/Taps/aforno/homebrew-agentnotch"
@@ -56,5 +56,5 @@ jobs:
         run: swift test -c release
 
       - name: Verify release disk image
-        if: matrix.os == 'macos-15'
+        if: matrix.os == 'macos-26'
         run: ./script/package_release.sh --adhoc
