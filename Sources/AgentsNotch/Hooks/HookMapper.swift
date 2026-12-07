@@ -11,25 +11,29 @@ struct HookIntake: Sendable {
     var prompt: PendingReply?
 }
 
-/// A hook from a provider Agent Notch observes that it could not read: an event
-/// name it does not know or a payload without a session id. It usually means the
-/// provider changed its hook format. Settings shows the latest one per provider
-/// so its payload can go into a bug report and become a test fixture.
-struct UnrecognizedHook: Sendable {
-    var provider: AgentProvider
-    var event: String
-    var payload: Data
-    var receivedAt = Date()
-}
-
 /// Turns raw provider hook JSON into events. Provider quirks live inline as
 /// cases of one switch so every rule is visible in one place.
 enum HookMapper {
     static func intake(_ request: HookRequest, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> HookIntake? {
-        guard let provider = provider(for: request, home: home),
-              var payload = try? JSONDecoder().decode(HookPayload.self, from: request.payload)
-        else { return nil }
+        read(request, home: home).intake
+    }
+
+    /// Reads one hook: its intake, plus a drift report when a provider Agent Notch observes
+    /// sent something it could not read. Deliberately skipped hooks, such as Grok's duplicate
+    /// compatibility callbacks, return neither. An unknown event still yields an empty intake.
+    static func read(_ request: HookRequest, home: URL = FileManager.default.homeDirectoryForCurrentUser)
+        -> (intake: HookIntake?, unrecognized: UnrecognizedHook?) {
+        guard let provider = provider(for: request, home: home) else { return (nil, nil) }
+        guard var payload = try? JSONDecoder().decode(HookPayload.self, from: request.payload) else {
+            let raw = try? JSONDecoder().decode(JSONValue.self, from: request.payload)
+            let event = raw?.string("hook_event_name", "hookEventName")?.nonEmpty ?? request.event?.nonEmpty
+            return (nil, UnrecognizedHook(provider: provider, event: event, problem: .unreadablePayload, payload: request.payload))
+        }
         if payload.hookEventName.nonEmpty == nil { payload.hookEventName = request.event ?? "" }
+        let unrecognized = payload.hook == nil
+            ? UnrecognizedHook(provider: provider, event: payload.hookEventName.nonEmpty, problem: .unknownEvent,
+                               payload: request.payload)
+            : nil
         let origin = ProcessInfoReader.origin(parentPID: request.parentPID, environment: request.environment)
         normalize(&payload, provider: provider, agentPID: origin?.processIdentifier)
         let context = ProviderContext.resolve(payload, provider: provider, home: home)
@@ -61,23 +65,7 @@ enum HookMapper {
             prompt = pendingReply(for: payload)
             events[0].pendingReply = prompt
         }
-        return HookIntake(provider: provider, payload: payload, events: events, prompt: prompt)
-    }
-
-    /// The drift report for `request` when `intake` (its result) could not be read.
-    /// Deliberately skipped hooks, such as Grok's duplicate compatibility callbacks, report nothing.
-    static func unrecognized(_ request: HookRequest, intake: HookIntake?,
-                             home: URL = FileManager.default.homeDirectoryForCurrentUser) -> UnrecognizedHook? {
-        if let intake {
-            guard intake.payload.hook == nil else { return nil }
-            return UnrecognizedHook(provider: intake.provider, event: intake.payload.hookEventName.nonEmpty ?? "Unnamed event",
-                                    payload: request.payload)
-        }
-        guard let provider = provider(for: request, home: home) else { return nil }
-        let raw = try? JSONDecoder().decode(JSONValue.self, from: request.payload)
-        let event = raw?.string("hook_event_name", "hookEventName")?.nonEmpty ?? request.event?.nonEmpty
-        return UnrecognizedHook(provider: provider, event: event.map { "\($0) without a session id" } ?? "Unreadable payload",
-                                payload: request.payload)
+        return (HookIntake(provider: provider, payload: payload, events: events, prompt: prompt), unrecognized)
     }
 
     /// Grok also runs Claude- and Cursor-compatible hooks. With Agent Notch's

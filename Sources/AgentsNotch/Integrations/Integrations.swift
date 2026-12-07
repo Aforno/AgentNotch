@@ -24,6 +24,8 @@ final class Integrations {
     /// The latest hook each provider sent that Agent Notch could not read. Memory only:
     /// payloads can hold prompt text, so they are never written to disk.
     private(set) var unrecognized: [AgentProvider: UnrecognizedHook] = [:]
+    /// When the user last installed or removed each provider; older reports still in flight are dropped.
+    @ObservationIgnored private var resetAt: [AgentProvider: Date] = [:]
     @ObservationIgnored let installer: HookInstaller
 
     init(installer: HookInstaller = HookInstaller()) {
@@ -32,13 +34,22 @@ final class Integrations {
 
     func status(of provider: AgentProvider) -> Status { status[provider] ?? .notInstalled }
 
-    /// Promotes an installed provider to connected once a real event arrives.
-    func noteEvent(from provider: AgentProvider) {
+    /// Promotes an installed provider to connected once a real event arrives. A clean read of
+    /// an event whose payload was unreadable before clears that report; unknown events stay.
+    func noteEvent(from provider: AgentProvider, hook: HookEventName?) {
+        if let hook, let report = unrecognized[provider], report.problem == .unreadablePayload,
+           report.event.flatMap(HookEventName.init(alias:)) == hook {
+            unrecognized[provider] = nil
+        }
         guard status(of: provider).isInstalled else { return }
         status[provider] = .connected(lastEvent: Date())
     }
 
+    /// Records the latest unreadable hook for the provider's Settings row. Reports from before
+    /// the user's last install or removal are dropped. Hooks from providers that are not
+    /// installed still count: Grok compatibility callbacks and legacy Codex hooks arrive that way.
     func noteUnrecognized(_ hook: UnrecognizedHook) {
+        if let reset = resetAt[hook.provider], hook.receivedAt < reset { return }
         unrecognized[hook.provider] = hook
     }
 
@@ -49,28 +60,41 @@ final class Integrations {
         }
     }
 
+    /// Installs on the user's request; success clears the provider's drift report.
     func install(_ provider: AgentProvider, answering: Bool) async {
-        await run(provider) { try await $0.install(provider, answering: answering); return true }
+        if await run(provider, { try await $0.install(provider, answering: answering); return true }) {
+            clearUnrecognized(provider)
+        }
     }
 
+    /// Removes on the user's request; success clears the provider's drift report.
     func uninstall(_ provider: AgentProvider) async {
-        await run(provider) { try await $0.uninstall(provider); return false }
+        if await run(provider, { try await $0.uninstall(provider); return false }) {
+            clearUnrecognized(provider)
+        }
     }
 
-    private func run(_ provider: AgentProvider, _ work: (HookInstaller) async throws -> Bool) async {
+    private func clearUnrecognized(_ provider: AgentProvider) {
+        resetAt[provider] = Date()
+        unrecognized[provider] = nil
+    }
+
+    /// Runs one installer action and updates the status. Returns false when it threw.
+    @discardableResult
+    private func run(_ provider: AgentProvider, _ work: (HookInstaller) async throws -> Bool) async -> Bool {
         busy.insert(provider)
         defer { busy.remove(provider) }
         do {
             let installed = try await work(installer)
             switch (installed, status(of: provider)) {
-            case (false, _):
-                status[provider] = .notInstalled
-                unrecognized[provider] = nil
+            case (false, _): status[provider] = .notInstalled
             case (true, .connected): break
             case (true, _): status[provider] = .awaitingEvent
             }
+            return true
         } catch {
             status[provider] = .failed(error.localizedDescription)
+            return false
         }
     }
 }

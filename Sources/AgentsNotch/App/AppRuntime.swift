@@ -127,8 +127,8 @@ final class AppRuntime {
         report: @Sendable (UnrecognizedHook) -> Void
     ) -> (response: HookServer.Response, publish: @Sendable () -> Void) {
         let passive = HookRequest.passiveResponse(provider: request.provider, event: request.event)
-        let mapped = HookMapper.intake(request)
-        if let unrecognized = HookMapper.unrecognized(request, intake: mapped) { report(unrecognized) }
+        let (mapped, unrecognized) = HookMapper.read(request)
+        if let unrecognized { report(unrecognized) }
         guard var intake = mapped else { return (.reply(passive), {}) }
         if !answersFromNotch, intake.prompt != nil {
             intake.prompt = nil
@@ -149,7 +149,7 @@ final class AppRuntime {
                 intake.events[0].pendingReply = nil
             }
         }
-        integrations.noteEvent(from: intake.provider)
+        integrations.noteEvent(from: intake.provider, hook: intake.payload.hook)
         intake.events.forEach(process)
     }
 

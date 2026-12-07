@@ -29,15 +29,21 @@ struct Fixture: CustomTestStringConvertible, Sendable {
         }.sorted { $0.path < $1.path }
     }()
 
+    /// The fixture at `provider/version/event`, without the extension.
     static func named(_ path: String) -> Fixture? { all.first { $0.path == path } }
 }
 
 struct ProviderFixtureTests {
+    /// Guards the parameterized test below, which passes vacuously with no fixtures.
+    @Test func fixturesAreBundled() {
+        #expect(Set(Fixture.all.map(\.provider)) == ["claude-code", "cursor"])
+    }
+
     @Test(arguments: Fixture.all)
     func everyCapturedPayloadIsReadable(_ fixture: Fixture) {
-        let intake = HookMapper.intake(fixture.request, home: home)
-        #expect(intake != nil)
-        #expect(HookMapper.unrecognized(fixture.request, intake: intake, home: home) == nil)
+        let reading = HookMapper.read(fixture.request, home: home)
+        #expect(reading.intake != nil)
+        #expect(reading.unrecognized == nil)
     }
 
     /// The state and activity each captured payload shows. Nil state: the hook is read but shows nothing.

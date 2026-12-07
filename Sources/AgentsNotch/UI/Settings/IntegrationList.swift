@@ -50,18 +50,18 @@ struct IntegrationList: View {
     }
 }
 
-/// "Couldn't read PreCompact · 2m ago  Copy payload": a sign the provider changed its
+/// "Unknown event PreCompact · 2m ago  Copy payload": a sign the provider changed its
 /// hook format. The copied text is meant for a bug report.
 private struct UnrecognizedLine: View {
     let hook: UnrecognizedHook
 
     var body: some View {
         HStack(spacing: 5) {
-            Text("Couldn't read \(hook.event)").foregroundStyle(Palette.attention)
+            Text(hook.summary).foregroundStyle(Palette.attention)
             Text("·").foregroundStyle(Palette.tertiaryText)
             ElapsedLabel(since: hook.receivedAt, phrased: true)
             Button("Copy payload") {
-                let report = "Agent Notch could not read this \(hook.provider.displayName) hook (\(hook.event)):\n\n"
+                let report = "Agent Notch could not read this \(hook.provider.displayName) hook (\(hook.summary)):\n\n"
                     + String(decoding: hook.payload, as: UTF8.self)
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(report, forType: .string)
