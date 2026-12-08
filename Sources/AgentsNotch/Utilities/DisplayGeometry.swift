@@ -2,10 +2,8 @@ import AppKit
 
 struct DisplayGeometry: Equatable {
     let screenFrame: CGRect
-    let visibleFrame: CGRect
     let notchWidth: CGFloat
     let notchHeight: CGFloat
-    let centerX: CGFloat
     let hasPhysicalNotch: Bool
 
     /// Placeholder for the rare no-screen window (clamshell boot, screenless
@@ -13,10 +11,8 @@ struct DisplayGeometry: Equatable {
     /// appears, so only rough proportions matter here.
     static let fallback = DisplayGeometry(
         screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900),
-        visibleFrame: CGRect(x: 0, y: 0, width: 1440, height: 875),
         notchWidth: 176,
         notchHeight: 30,
-        centerX: 720,
         hasPhysicalNotch: false
     )
 
@@ -38,10 +34,8 @@ struct DisplayGeometry: Equatable {
 
         return DisplayGeometry(
             screenFrame: screen.frame,
-            visibleFrame: screen.visibleFrame,
             notchWidth: notchWidth,
             notchHeight: notchHeight,
-            centerX: screen.frame.midX,
             hasPhysicalNotch: hasNotch
         )
     }

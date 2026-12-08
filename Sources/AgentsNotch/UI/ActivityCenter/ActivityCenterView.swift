@@ -14,6 +14,8 @@ struct ActivityCenterView: View {
     @State private var expanded = Set<String>()
     @State private var confirmsClear = false
     @FocusState private var searchFocused: Bool
+    /// Arrow keys, Return, and Delete act on the list only while it holds focus.
+    @FocusState private var listFocused: Bool
 
     private var store: SessionStore { runtime.store }
 
@@ -163,6 +165,9 @@ struct ActivityCenterView: View {
                 }
                 .onChange(of: selection) { proxy.scrollTo(selection, anchor: .center) }
             }
+            .focusable()
+            .focused($listFocused)
+            .focusEffectDisabled()
             .overlay {
                 if rows.isEmpty { Text("No matching sessions").font(Fonts.caption).foregroundStyle(Palette.secondaryText) }
             }
@@ -221,7 +226,10 @@ struct ActivityCenterView: View {
             } else if grouped {
                 Spacer().frame(width: session.isSubagent ? 42 : 20)
             }
-            Button { selection = session.id } label: { ActivityRow(session: session, selected: selection == session.id) }
+            Button {
+                selection = session.id
+                listFocused = true
+            } label: { ActivityRow(session: session, selected: selection == session.id) }
                 .buttonStyle(.plain)
                 .contextMenu {
                     ForEach(OpenDestination.all(for: session)) { destination in

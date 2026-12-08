@@ -54,21 +54,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func show(_ route: Route) {
-        let (key, controller): (String, () -> NotchAppWindowController) = switch route {
-        case .activityCenter:
-            ("activity", { NotchAppWindowController(title: "Activity", size: CGSize(width: 980, height: 640)) {
-                ActivityCenterView(runtime: self.runtime)
-            } })
-        case .settings:
-            ("settings", { NotchAppWindowController(title: "Settings", size: CGSize(width: 620, height: 560)) {
-                SettingsView(runtime: self.runtime)
-            } })
-        case .onboarding:
-            ("onboarding", { NotchAppWindowController(title: "Welcome to Agent Notch", size: CGSize(width: 560, height: 620)) {
-                OnboardingView(runtime: self.runtime) { self.windows["onboarding"]?.close() }
-            } })
+        let (key, title, size): (String, String, CGSize) = switch route {
+        case .activityCenter: ("ActivityCenter", "Activity Center", CGSize(width: 980, height: 640))
+        case .settings: ("Settings", "Settings", CGSize(width: 620, height: 560))
+        case .onboarding: ("Onboarding", "Welcome to Agent Notch", CGSize(width: 560, height: 620))
         }
-        let window = windows[key] ?? controller()
+        // Frame names keep the window sizes saved by earlier releases.
+        let window = windows[key] ?? NotchAppWindowController(title: title, frameName: "AgentNotch\(key)", size: size) {
+            switch route {
+            case .activityCenter: ActivityCenterView(runtime: self.runtime)
+            case .settings: SettingsView(runtime: self.runtime)
+            case .onboarding: OnboardingView(runtime: self.runtime) { self.windows["Onboarding"]?.close() }
+            }
+        }
         window.onClose = { [weak self] in self?.windows[key] = nil }
         windows[key] = window
         window.show()

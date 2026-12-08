@@ -79,8 +79,6 @@ final class SessionStore {
 
     /// Cursor skips its end hooks when the terminal closes, so terminal-hosted
     /// Cursor sessions settle when the recorded agent process exits.
-    var hasExitWatchedSessions: Bool { sessions.contains(where: Self.isExitWatched) }
-
     func completeExitedSessions() {
         guard sessions.contains(where: { Self.isExitWatched($0) && $0.origin?.isRunning == false }) else { return }
         update { sessions in

@@ -43,7 +43,9 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         switch session.state {
         case .waitingForUser where defaults.bool(forKey: AppPreferences.Key.attentionNotificationsEnabled):
             deliver(session, title: waitingCount > 1 ? "\(waitingCount) agents need you" : "\(session.provider.displayName) needs you")
-        case .failed where defaults.bool(forKey: AppPreferences.Key.failureNotificationsEnabled):
+        // Failure alerts ride on attention notifications, as Settings shows.
+        case .failed where defaults.bool(forKey: AppPreferences.Key.attentionNotificationsEnabled)
+            && defaults.bool(forKey: AppPreferences.Key.failureNotificationsEnabled):
             deliver(session, title: "\(session.provider.displayName) failed")
         default:
             center?.removeDeliveredNotifications(withIdentifiers: [session.id])

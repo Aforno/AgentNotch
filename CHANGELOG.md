@@ -30,6 +30,18 @@ use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The nightly workflow removes the stale `nightly` release that only offered
   legacy ZIP builds while previews publish to `nightly-preview`.
 
+### Fixed
+
+- Settings menus sit at the trailing edge again, tabs keep their size when
+  selected, and disabled rows fade.
+- Failure notifications stay off until attention notifications are on, so
+  macOS is asked for permission before either is delivered.
+- Activity Center answers arrow keys, Return, and Delete again after a row is
+  clicked.
+- Settings and Activity Center open in front of the current app and keep
+  their saved size and position from earlier releases.
+- Notch text and icons stay light when macOS is in light mode.
+
 ### Removed
 
 - The debug event simulator and gallery.
