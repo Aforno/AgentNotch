@@ -13,6 +13,8 @@ final class NotchPanelController: NSWindowController {
         let panel = NotchPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
         panel.backgroundColor = .clear
+        // The notch is always black, so its text and icons stay light in light mode too.
+        panel.appearance = NSAppearance(named: .darkAqua)
         panel.isOpaque = false
         panel.hasShadow = false
         panel.hidesOnDeactivate = false

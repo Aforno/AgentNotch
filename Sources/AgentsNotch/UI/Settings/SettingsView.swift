@@ -48,8 +48,10 @@ struct SettingsView: View {
                 ForEach(SettingsPane.allCases) { pane in
                     Button { runtime.settingsPane = pane } label: {
                         Label(pane.title, systemImage: pane.symbol).padding(.horizontal, 10).frame(height: 26)
+                            .background(runtime.settingsPane == pane ? Palette.raisedStrong : .clear,
+                                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
-                    .buttonStyle(NotchButtonStyle(kind: runtime.settingsPane == pane ? .pill : .row(inset: 0)))
+                    .buttonStyle(NotchButtonStyle(kind: .row(inset: 0)))
                     .font(Fonts.control)
                 }
                 Spacer()
@@ -96,8 +98,10 @@ struct SettingsView: View {
     @ViewBuilder private var general: some View {
         SettingsSection("Notch") {
             Toggle("Show notch surface", isOn: $notchEnabled)
-            Picker("Show the notch on", selection: $display) {
-                ForEach(DisplayPreference.allCases) { Text($0.title).tag($0) }
+            LabeledContent("Show the notch on") {
+                Picker("Show the notch on", selection: $display) {
+                    ForEach(DisplayPreference.allCases) { Text($0.title).tag($0) }
+                }
             }
             Toggle("Virtual notch", isOn: $virtualNotch)
                 .settingsDetail("For displays without a camera housing.")
@@ -105,8 +109,10 @@ struct SettingsView: View {
         }
         SettingsSection("System") {
             Toggle("Launch at login", isOn: Binding(get: { launchAtLogin }, set: { setLaunchAtLogin($0) }))
-            Picker("Global activity shortcut", selection: $shortcut) {
-                ForEach(GlobalShortcutChoice.allCases) { Text($0.title).tag($0) }
+            LabeledContent("Global activity shortcut") {
+                Picker("Global activity shortcut", selection: $shortcut) {
+                    ForEach(GlobalShortcutChoice.allCases) { Text($0.title).tag($0) }
+                }
             }
             .settingsDetail("Opens Activity Center from any app.")
         }
@@ -121,6 +127,7 @@ struct SettingsView: View {
             Toggle("Notification sound", isOn: $notifySound).disabled(!notifyAttention)
             Toggle("Failure notifications", isOn: $notifyFailure)
                 .settingsDetail("Routine activity never notifies.")
+                .disabled(!notifyAttention)
             Toggle("Answer from the notch", isOn: $answerFromNotch)
                 .settingsDetail("Show Deny and Allow on Codex and Claude prompts. Other providers stay observers.")
         }
@@ -129,9 +136,11 @@ struct SettingsView: View {
                 .settingsDetail("The notch shows only provider, project, and state; notifications only provider and state.")
         }
         SettingsSection("Local History") {
-            Picker("Keep finished sessions", selection: $retentionDays) {
-                Text("3 days").tag(3)
-                Text("7 days").tag(7)
+            LabeledContent("Keep finished sessions") {
+                Picker("Keep finished sessions", selection: $retentionDays) {
+                    Text("3 days").tag(3)
+                    Text("7 days").tag(7)
+                }
             }
             HStack {
                 Button("Open Activity Center") { runtime.openActivityCenter() }.buttonStyle(.pill)
@@ -170,6 +179,7 @@ struct SettingsSection<Content: View>: View {
         }
         .font(Fonts.label)
         .toggleStyle(TrailingSwitch())
+        .labeledContentStyle(TrailingControl())
         .pickerStyle(.menu)
         .tint(Palette.active)
     }
@@ -178,10 +188,33 @@ struct SettingsSection<Content: View>: View {
 private struct TrailingSwitch: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
         HStack {
-            configuration.label.frame(maxWidth: .infinity, alignment: .leading)
+            configuration.label.dimmedWhenDisabled().frame(maxWidth: .infinity, alignment: .leading)
             Toggle("", isOn: configuration.$isOn).toggleStyle(.switch).controlSize(.small).labelsHidden()
         }
     }
+}
+
+/// A title with its menu or value trailing, like the switches.
+private struct TrailingControl: LabeledContentStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack {
+            configuration.label.dimmedWhenDisabled().frame(maxWidth: .infinity, alignment: .leading)
+            configuration.content.labelsHidden().fixedSize()
+        }
+    }
+}
+
+/// Fades text the way native controls fade when disabled; palette colours otherwise stay full strength.
+private struct DimmedWhenDisabled: ViewModifier {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func body(content: Content) -> some View {
+        content.opacity(isEnabled ? 1 : 0.5)
+    }
+}
+
+private extension View {
+    func dimmedWhenDisabled() -> some View { modifier(DimmedWhenDisabled()) }
 }
 
 /// Status of the bundled updater, with the one action that moves it forward.
@@ -197,13 +230,16 @@ private struct UpdateSection: View {
                 version(reason) { link("View Downloads", updates.channel.releasePage) }
             } else {
                 Toggle("Check automatically", isOn: $autoCheck)
-                Toggle("Install automatically", isOn: $autoInstall).disabled(!autoCheck)
+                Toggle("Install automatically", isOn: $autoInstall)
                     .settingsDetail("Download updates and relaunch Agent Notch when they're ready.")
+                    .disabled(!autoCheck)
                 if updates.channel == .preview {
                     LabeledContent("Release channel", value: UpdateChannel.preview.title)
                 } else {
-                    Picker("Release channel", selection: $channel) {
-                        ForEach(UpdateChannel.selectable) { Text($0.title).tag($0) }
+                    LabeledContent("Release channel") {
+                        Picker("Release channel", selection: $channel) {
+                            ForEach(UpdateChannel.selectable) { Text($0.title).tag($0) }
+                        }
                     }
                     .settingsDetail("Nightly builds track main and may be unstable.")
                 }
@@ -284,6 +320,7 @@ extension View {
             self
             if let detail {
                 Text(detail).font(Fonts.caption).foregroundStyle(Palette.secondaryText).fixedSize(horizontal: false, vertical: true)
+                    .dimmedWhenDisabled()
             }
         }
     }
