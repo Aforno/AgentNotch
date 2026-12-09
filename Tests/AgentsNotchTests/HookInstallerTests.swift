@@ -61,6 +61,16 @@ struct HookInstallerTests {
         #expect((blocking["args"] as? [String])?.contains("--answer") == true)
     }
 
+    @Test func openCodePluginReflectsAnswerMode() async throws {
+        let url = AgentProvider.openCode.hooksURL(home: home)
+        try await installer.install(.openCode, answering: false)
+        #expect(try String(contentsOf: url, encoding: .utf8).contains("const answering = false"))
+        try await installer.install(.openCode, answering: true)
+        let source = try String(contentsOf: url, encoding: .utf8)
+        #expect(source.contains("const answering = true"))
+        #expect(source.contains("\"--answer\""))
+    }
+
     @Test func refreshLeavesUninstalledProvidersAlone() async throws {
         #expect(try await installer.refresh(.cursor, answering: false) == false)
         #expect(!FileManager.default.fileExists(atPath: AgentProvider.cursor.hooksURL(home: home).path))

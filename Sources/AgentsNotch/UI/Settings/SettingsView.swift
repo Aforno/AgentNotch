@@ -145,7 +145,7 @@ struct SettingsView: View {
                 .settingsDetail("Notify when a top-level task finishes after running for at least a minute.")
                 .disabled(!notifyAttention)
             Toggle("Answer from the notch", isOn: $answerFromNotch)
-                .settingsDetail("Show Deny and Allow on Codex and Claude prompts. Other providers stay observers.")
+                .settingsDetail("Show Deny and Allow on Codex, Claude, and OpenCode prompts. Other providers stay observers.")
         }
         SettingsSection("Privacy") {
             Toggle("Hide activity details", isOn: $privacy)

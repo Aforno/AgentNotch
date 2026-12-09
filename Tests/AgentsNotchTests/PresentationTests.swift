@@ -132,4 +132,12 @@ struct PresentationTests {
         child.parentSessionId = "codex:0"
         #expect(!Notifications.shouldNotifyCompletion(child))
     }
+
+    @Test func promptCountdownFormatsAndClampsAtZero() {
+        let start = Date(timeIntervalSince1970: 1_000)
+        #expect(PromptCountdown.remainingSeconds(since: start, at: start.addingTimeInterval(5), budget: 110) == 105)
+        #expect(PromptCountdown.remainingSeconds(since: start, at: start.addingTimeInterval(200), budget: 110) == 0)
+        #expect(PromptCountdown.formatted(105) == "1:45")
+        #expect(PromptCountdown.formatted(19) == "19s")
+    }
 }

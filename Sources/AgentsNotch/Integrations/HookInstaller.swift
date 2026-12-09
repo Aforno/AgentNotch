@@ -175,7 +175,7 @@ actor HookInstaller {
                 guard installing else { return }
                 throw Failure.foreignPlugin(url.path)
             }
-            updated = installing ? OpenCodePluginTemplate.data(relayURL: relay) : nil
+            updated = installing ? OpenCodePluginTemplate.data(relayURL: relay, answering: answering) : nil
         } else {
             var root: [String: Any] = [:]
             if let existing, !existing.isEmpty {

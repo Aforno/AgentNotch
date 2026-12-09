@@ -58,6 +58,10 @@ final class AppRuntime {
         self.history = history
         integrations = Integrations(installer: installer)
         notifications.onOpenSession = { [weak self] in self?.present($0) }
+        notifications.onAnswer = { [weak self] id, decision in
+            guard let self, let session = store.session(id) else { return }
+            answer(session, decision)
+        }
         updates.presentStatus = { [weak self] in self?.openSettings(.general) }
     }
 
@@ -158,7 +162,8 @@ final class AppRuntime {
     private func process(_ event: AgentEvent) {
         let previous = store.session(event.sessionId)?.state
         guard store.ingest(event), let session = store.session(event.sessionId) else { return }
-        notifications.sessionChanged(session, from: previous, waitingCount: store.attentionSessions.count)
+        notifications.sessionChanged(session, from: previous, waitingCount: store.attentionSessions.count,
+                                     canAnswer: canAnswer(session))
     }
 
     private func hangUp(_ id: UUID) {

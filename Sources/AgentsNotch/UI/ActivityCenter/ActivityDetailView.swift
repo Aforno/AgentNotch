@@ -1,11 +1,14 @@
 import AppKit
 import SwiftUI
 
-/// Everything known about one session: plan, workflows, relatives, files, and its event timeline.
+/// Everything known about one session: prompt, plan, workflows, relatives, files, and its event timeline.
 struct ActivityDetailView: View {
+    let runtime: AppRuntime
     let session: AgentSession
-    let store: SessionStore
     let onSelect: (String) -> Void
+    @AppStorage(AppPreferences.Key.privacyModeEnabled) private var isPrivate = false
+
+    private var store: SessionStore { runtime.store }
 
     private var relatives: [(label: String, session: AgentSession)] {
         let parent = store.session(session.parentSessionId).map { ("Parent", $0) }
@@ -17,6 +20,26 @@ struct ActivityDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 header
+                if !isPrivate, runtime.canAnswer(session), let reply = session.pendingReply {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            SectionLabel(title: "Waiting for answer")
+                            Spacer()
+                            PromptCountdown(createdAt: reply.createdAt)
+                        }
+                        Text(reply.title).font(Fonts.subtitle).fixedSize(horizontal: false, vertical: true)
+                        if let detail = reply.detail {
+                            Text(detail)
+                                .font(Fonts.mono)
+                                .foregroundStyle(Palette.secondaryText)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .card(padding: 8)
+                        }
+                        ReplyActions(reply: reply) { runtime.answer(session, $0) }.id(reply.id)
+                    }
+                    .card()
+                }
                 if let plan = session.plan {
                     StepList(title: plan.title?.nonEmpty ?? "Plan", trailing: "\(plan.completedCount)/\(plan.steps.count)",
                              steps: plan.steps)

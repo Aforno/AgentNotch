@@ -1,3 +1,4 @@
+import AgentsNotchCore
 import AppKit
 import SwiftUI
 
@@ -23,6 +24,9 @@ struct PromptView: View {
             HStack(spacing: 8) {
                 AttentionLabel(session: session)
                 Spacer(minLength: 0)
+                if let reply = session.pendingReply, canAnswer {
+                    PromptCountdown(createdAt: reply.createdAt)
+                }
                 if count > 1 {
                     Button { onPage(-1) } label: { Image(systemName: "chevron.left").font(Fonts.glyph) }
                         .buttonStyle(NotchButtonStyle(kind: .glyph(size: 20)))
@@ -71,11 +75,49 @@ struct PromptView: View {
             focused = true
         })
         .onKeyPress { press in
-            guard wantsKeyboard, canAnswer, let reply = session.pendingReply,
+            guard wantsKeyboard else { return .ignored }
+            if count > 1, let step = Self.pageOffset(for: press) {
+                onPage(step)
+                return .handled
+            }
+            guard canAnswer, let reply = session.pendingReply,
                   let decision = reply.decision(forKey: press) else { return .ignored }
             runtime.answer(session, decision)
             return .handled
         }
+    }
+
+    static func pageOffset(for press: KeyPress) -> Int? {
+        if press.key == .leftArrow || press.characters == "[" { return -1 }
+        if press.key == .rightArrow || press.characters == "]" { return 1 }
+        return nil
+    }
+}
+
+/// Shows the remaining hook timeout for a held prompt so the user knows before it falls back.
+struct PromptCountdown: View {
+    let createdAt: Date
+
+    var body: some View {
+        TimelineView(.periodic(from: createdAt, by: 1)) { context in
+            let remaining = Self.remainingSeconds(since: createdAt, at: context.date)
+            Text(Self.formatted(remaining))
+                .font(Fonts.mono)
+                .monospacedDigit()
+                .foregroundStyle(remaining <= 20 ? Palette.attention : Palette.tertiaryText)
+                .accessibilityLabel("\(remaining) seconds remaining")
+        }
+    }
+
+    nonisolated static func remainingSeconds(since createdAt: Date, at now: Date,
+                                             budget: Int = HookRequest.answerTimeoutSeconds) -> Int {
+        max(0, budget - Int(now.timeIntervalSince(createdAt)))
+    }
+
+    nonisolated static func formatted(_ seconds: Int) -> String {
+        let minutes = seconds / 60
+        let remainder = seconds % 60
+        return minutes > 0 ? String(format: "%d:%02d", minutes, remainder) : "\(remainder)s"
     }
 }
 
