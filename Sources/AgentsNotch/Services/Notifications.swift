@@ -35,18 +35,30 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    /// Notifies when `session` newly needs attention or failed, and clears a
-    /// stale notification once it no longer does.
+    /// Minimum elapsed duration before a finished top-level task triggers a completion notification.
+    nonisolated static let longTaskThreshold: TimeInterval = 60
+
+    nonisolated static func shouldNotifyCompletion(_ session: AgentSession, threshold: TimeInterval = longTaskThreshold) -> Bool {
+        guard !session.isSubagent, !session.isInternalHelper, session.state == .completed else { return false }
+        let endedAt = session.completedAt ?? session.updatedAt
+        return endedAt.timeIntervalSince(session.startedAt) >= threshold
+    }
+
+    /// Notifies when `session` newly needs attention, failed, or finished a long task,
+    /// and clears a stale notification once it no longer does.
     func sessionChanged(_ session: AgentSession, from previous: AgentState?, waitingCount: Int) {
         let defaults = UserDefaults.standard
         guard session.state != previous, !session.isInternalHelper else { return }
+        let attentionOn = defaults.bool(forKey: AppPreferences.Key.attentionNotificationsEnabled)
         switch session.state {
-        case .waitingForUser where defaults.bool(forKey: AppPreferences.Key.attentionNotificationsEnabled):
+        case .waitingForUser where attentionOn:
             deliver(session, title: waitingCount > 1 ? "\(waitingCount) agents need you" : "\(session.provider.displayName) needs you")
-        // Failure alerts ride on attention notifications, as Settings shows.
-        case .failed where defaults.bool(forKey: AppPreferences.Key.attentionNotificationsEnabled)
-            && defaults.bool(forKey: AppPreferences.Key.failureNotificationsEnabled):
+        // Failure and long-task completion alerts ride on attention notifications, as Settings shows.
+        case .failed where attentionOn && defaults.bool(forKey: AppPreferences.Key.failureNotificationsEnabled):
             deliver(session, title: "\(session.provider.displayName) failed")
+        case .completed where attentionOn && defaults.bool(forKey: AppPreferences.Key.completionNotificationsEnabled)
+            && Self.shouldNotifyCompletion(session):
+            deliver(session, title: "\(session.provider.displayName) finished")
         default:
             center?.removeDeliveredNotifications(withIdentifiers: [session.id])
         }

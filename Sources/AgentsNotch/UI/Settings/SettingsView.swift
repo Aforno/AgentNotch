@@ -30,11 +30,14 @@ struct SettingsView: View {
     @AppStorage(AppPreferences.Key.notchEnabled) private var notchEnabled = true
     @AppStorage(AppPreferences.Key.displayPreference) private var display = DisplayPreference.primary
     @AppStorage(AppPreferences.Key.showVirtualNotch) private var virtualNotch = false
+    @AppStorage(AppPreferences.Key.hideInFullscreen) private var hideInFullscreen = false
     @AppStorage(AppPreferences.Key.animationsEnabled) private var animations = true
     @AppStorage(AppPreferences.Key.globalActivityShortcut) private var shortcut = GlobalShortcutChoice.off
+    @AppStorage(AppPreferences.Key.globalNotchShortcut) private var notchShortcut = GlobalShortcutChoice.off
     @AppStorage(AppPreferences.Key.attentionNotificationsEnabled) private var notifyAttention = false
     @AppStorage(AppPreferences.Key.attentionNotificationSoundEnabled) private var notifySound = false
     @AppStorage(AppPreferences.Key.failureNotificationsEnabled) private var notifyFailure = false
+    @AppStorage(AppPreferences.Key.completionNotificationsEnabled) private var notifyCompletion = false
     @AppStorage(AppPreferences.Key.answerFromNotchEnabled) private var answerFromNotch = false
     @AppStorage(AppPreferences.Key.privacyModeEnabled) private var privacy = false
     @AppStorage(AppPreferences.Key.historyRetentionDays) private var retentionDays = 7
@@ -77,7 +80,9 @@ struct SettingsView: View {
         .onChange(of: notchEnabled) { runtime.panel?.refresh() }
         .onChange(of: display) { runtime.panel?.refresh() }
         .onChange(of: virtualNotch) { runtime.panel?.refresh() }
+        .onChange(of: hideInFullscreen) { runtime.panel?.refresh() }
         .onChange(of: shortcut) { runtime.shortcutChanged(shortcut) }
+        .onChange(of: notchShortcut) { runtime.notchShortcutChanged(notchShortcut) }
         .onChange(of: answerFromNotch) { runtime.answerModeChanged() }
         .onChange(of: privacy) { runtime.answerModeChanged() }
         .onChange(of: retentionDays) { runtime.pruneHistory() }
@@ -105,6 +110,8 @@ struct SettingsView: View {
             }
             Toggle("Virtual notch", isOn: $virtualNotch)
                 .settingsDetail("For displays without a camera housing.")
+            Toggle("Hide in fullscreen", isOn: $hideInFullscreen)
+                .settingsDetail("Keeps the notch off fullscreen spaces such as video and presentations.")
             Toggle("Animate transitions", isOn: $animations)
         }
         SettingsSection("System") {
@@ -115,6 +122,12 @@ struct SettingsView: View {
                 }
             }
             .settingsDetail("Opens Activity Center from any app.")
+            LabeledContent("Global notch shortcut") {
+                Picker("Global notch shortcut", selection: $notchShortcut) {
+                    ForEach(GlobalShortcutChoice.allCases) { Text($0.title).tag($0) }
+                }
+            }
+            .settingsDetail("Expands or collapses the notch from any app.")
         }
         UpdateSection(updates: runtime.updates)
         Button("Quit Agent Notch") { NSApp.terminate(nil) }.buttonStyle(.pill)
@@ -127,6 +140,9 @@ struct SettingsView: View {
             Toggle("Notification sound", isOn: $notifySound).disabled(!notifyAttention)
             Toggle("Failure notifications", isOn: $notifyFailure)
                 .settingsDetail("Routine activity never notifies.")
+                .disabled(!notifyAttention)
+            Toggle("Long-task completion notifications", isOn: $notifyCompletion)
+                .settingsDetail("Notify when a top-level task finishes after running for at least a minute.")
                 .disabled(!notifyAttention)
             Toggle("Answer from the notch", isOn: $answerFromNotch)
                 .settingsDetail("Show Deny and Allow on Codex and Claude prompts. Other providers stay observers.")

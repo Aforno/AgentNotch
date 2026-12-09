@@ -6,7 +6,10 @@ import SwiftUI
 @MainActor
 final class NotchPanelController: NSWindowController {
     private let runtime: AppRuntime
-    private var geometry = DisplayGeometry.fallback
+    private let display = DisplayModel()
+    private var currentSize = CGSize(width: DisplayGeometry.fallback.notchWidth, height: DisplayGeometry.fallback.notchHeight)
+
+    private var geometry: DisplayGeometry { display.geometry }
 
     init(runtime: AppRuntime) {
         self.runtime = runtime
@@ -21,7 +24,7 @@ final class NotchPanelController: NSWindowController {
         panel.isReleasedWhenClosed = false
         panel.isMovable = false
         panel.becomesKeyOnlyIfNeeded = true
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        panel.collectionBehavior = Self.collectionBehavior(hideInFullscreen: UserDefaults.standard.bool(forKey: AppPreferences.Key.hideInFullscreen))
         super.init(window: panel)
         // The panel lives as long as the app, so these never need removing.
         NotificationCenter.default.addObserver(
@@ -51,26 +54,39 @@ final class NotchPanelController: NSWindowController {
         window?.orderFrontRegardless()
     }
 
-    /// Re-reads the display and preferences; rebuilds the island when the display changed.
+    /// Re-reads the display and preferences; updates the shared display model
+    /// in place so switching monitors preserves notch presentation state.
     func refresh() {
+        let hideInFullscreen = UserDefaults.standard.bool(forKey: AppPreferences.Key.hideInFullscreen)
+        window?.collectionBehavior = Self.collectionBehavior(hideInFullscreen: hideInFullscreen)
         let updated = DisplayResolver.preferredScreen().map(DisplayGeometry.detect) ?? .fallback
-        if updated != geometry || window?.contentView == nil {
-            geometry = updated
-            let host = NSHostingView(rootView: NotchRootView(runtime: runtime, geometry: geometry) { [weak self] size in
+        let geometryChanged = updated != display.geometry
+        if geometryChanged { display.geometry = updated }
+        if window?.contentView == nil {
+            let host = NSHostingView(rootView: NotchRootView(runtime: runtime, display: display) { [weak self] size in
                 // Resize outside SwiftUI's layout pass; resizing inside it re-enters NSHostingView.
                 DispatchQueue.main.async { self?.resize(to: size) }
             })
             host.safeAreaRegions = []
             host.sizingOptions = []
             window?.contentView = host
-            resize(to: CGSize(width: geometry.notchWidth, height: geometry.notchHeight))
+            resize(to: CGSize(width: updated.notchWidth, height: updated.notchHeight))
+        } else if geometryChanged {
+            resize(to: currentSize)
         }
         runtime.surfaceHidden = !isSurfaceEnabled
         if isSurfaceEnabled { window?.orderFrontRegardless() } else { window?.orderOut(nil) }
     }
 
+    static func collectionBehavior(hideInFullscreen: Bool) -> NSWindow.CollectionBehavior {
+        var behavior: NSWindow.CollectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+        if !hideInFullscreen { behavior.insert(.fullScreenAuxiliary) }
+        return behavior
+    }
+
     private func resize(to size: CGSize) {
         let size = CGSize(width: size.width.rounded(.up), height: size.height.rounded(.up))
+        currentSize = size
         let frame = CGRect(x: geometry.screenFrame.midX - size.width / 2, y: geometry.screenFrame.maxY - size.height,
                            width: size.width, height: size.height)
         guard window?.frame != frame else { return }

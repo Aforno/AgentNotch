@@ -1,8 +1,8 @@
 import Carbon.HIToolbox
 
-/// The optional system-wide hotkey that opens Activity Center.
+/// Optional system-wide hotkeys for Activity Center and toggling the notch.
 enum GlobalShortcutChoice: String, CaseIterable, Identifiable {
-    case off, controlOptionA, controlOptionN
+    case off, controlOptionA, controlOptionN, controlOptionSpace, commandShiftA
 
     var id: String { rawValue }
 
@@ -11,42 +11,64 @@ enum GlobalShortcutChoice: String, CaseIterable, Identifiable {
         case .off: "Off"
         case .controlOptionA: "Control-Option-A"
         case .controlOptionN: "Control-Option-N"
+        case .controlOptionSpace: "Control-Option-Space"
+        case .commandShiftA: "Command-Shift-A"
         }
     }
 
-    static var current: Self {
-        Self(rawValue: UserDefaults.standard.string(forKey: AppPreferences.Key.globalActivityShortcut) ?? "") ?? .off
+    var binding: (key: Int, modifiers: Int)? {
+        switch self {
+        case .off: nil
+        case .controlOptionA: (kVK_ANSI_A, controlKey | optionKey)
+        case .controlOptionN: (kVK_ANSI_N, controlKey | optionKey)
+        case .controlOptionSpace: (kVK_Space, controlKey | optionKey)
+        case .commandShiftA: (kVK_ANSI_A, cmdKey | shiftKey)
+        }
+    }
+
+    static func current(for key: String) -> Self {
+        Self(rawValue: UserDefaults.standard.string(forKey: key) ?? "") ?? .off
     }
 }
 
-/// Carbon is still the smallest permission-free way to register a global hotkey.
+/// Carbon is still the smallest permission-free way to register global hotkeys.
 @MainActor
 final class GlobalShortcut {
-    private var hotKey: EventHotKeyRef?
-    private let action: () -> Void
-
-    init(action: @escaping () -> Void) {
-        self.action = action
-        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        InstallEventHandler(GetApplicationEventTarget(), { _, _, context in
-            guard let context else { return OSStatus(eventNotHandledErr) }
-            let shortcut = Unmanaged<GlobalShortcut>.fromOpaque(context).takeUnretainedValue()
-            MainActor.assumeIsolated { shortcut.action() }
-            return noErr
-        }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), nil)
-        register(.current)
+    enum Slot: UInt32, CaseIterable {
+        case activityCenter = 1
+        case notchToggle = 2
     }
 
-    func register(_ choice: GlobalShortcutChoice) {
-        if let hotKey { UnregisterEventHotKey(hotKey) }
-        hotKey = nil
-        let key = switch choice {
-        case .off: nil as Int?
-        case .controlOptionA: kVK_ANSI_A
-        case .controlOptionN: kVK_ANSI_N
+    private var hotKeys: [Slot: EventHotKeyRef] = [:]
+    private let onTrigger: (Slot) -> Void
+
+    init(onTrigger: @escaping (Slot) -> Void) {
+        self.onTrigger = onTrigger
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        InstallEventHandler(GetApplicationEventTarget(), { _, event, context in
+            guard let context, let event else { return OSStatus(eventNotHandledErr) }
+            var hotKeyID = EventHotKeyID()
+            let status = GetEventParameter(
+                event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                nil, MemoryLayout<EventHotKeyID>.size, nil, &hotKeyID
+            )
+            guard status == noErr, let slot = Slot(rawValue: hotKeyID.id) else { return OSStatus(eventNotHandledErr) }
+            let shortcut = Unmanaged<GlobalShortcut>.fromOpaque(context).takeUnretainedValue()
+            MainActor.assumeIsolated { shortcut.onTrigger(slot) }
+            return noErr
+        }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), nil)
+        register(.current(for: AppPreferences.Key.globalActivityShortcut), for: .activityCenter)
+        register(.current(for: AppPreferences.Key.globalNotchShortcut), for: .notchToggle)
+    }
+
+    func register(_ choice: GlobalShortcutChoice, for slot: Slot) {
+        if let existing = hotKeys.removeValue(forKey: slot) { UnregisterEventHotKey(existing) }
+        guard let binding = choice.binding else { return }
+        var ref: EventHotKeyRef?
+        let id = EventHotKeyID(signature: 0x414E_4F54, id: slot.rawValue)
+        if RegisterEventHotKey(UInt32(binding.key), UInt32(binding.modifiers), id, GetApplicationEventTarget(), 0, &ref) == noErr,
+           let ref {
+            hotKeys[slot] = ref
         }
-        guard let key else { return }
-        RegisterEventHotKey(UInt32(key), UInt32(controlKey | optionKey), EventHotKeyID(signature: 0x414E_4F54, id: 1),
-                            GetApplicationEventTarget(), 0, &hotKey)
     }
 }
