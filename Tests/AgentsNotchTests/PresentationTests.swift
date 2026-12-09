@@ -140,4 +140,22 @@ struct PresentationTests {
         #expect(PromptCountdown.formatted(105) == "1:45")
         #expect(PromptCountdown.formatted(19) == "19s")
     }
+
+    @Test func markdownSummaryIncludesDurationPlanAndFiles() {
+        let start = Date(timeIntervalSince1970: 1_000)
+        var item = AgentSession(event: AgentEvent(
+            sessionId: "claude-code:1", provider: .claudeCode, state: .running, activity: "Updated tests",
+            timestamp: start, task: "Fix login", cwd: "/tmp/repo", file: "/tmp/repo/Auth.swift"
+        ))
+        item.plan = AgentPlan(steps: [
+            AgentStep(id: "1", title: "Write tests", status: .completed),
+            AgentStep(id: "2", title: "Ship fix", status: .pending),
+        ], updatedAt: start.addingTimeInterval(30))
+        item.complete(as: .completed, at: start.addingTimeInterval(90))
+        let markdown = ActivityDetailView.markdownSummary(for: item)
+        #expect(markdown.contains("## Fix login"))
+        #expect(markdown.contains("Claude · Completed · repo · Ran 1m 30s"))
+        #expect(markdown.contains("- [x] Write tests"))
+        #expect(markdown.contains("- `/tmp/repo/Auth.swift`"))
+    }
 }

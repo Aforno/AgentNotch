@@ -156,6 +156,9 @@ struct SettingsView: View {
                 Picker("Keep finished sessions", selection: $retentionDays) {
                     Text("3 days").tag(3)
                     Text("7 days").tag(7)
+                    Text("14 days").tag(14)
+                    Text("30 days").tag(30)
+                    Text("Forever").tag(0)
                 }
             }
             HStack {
