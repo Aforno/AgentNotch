@@ -117,6 +117,12 @@ struct HookMapperTests {
         #expect((allow["decision"] as? [String: String])?["behavior"] == "allow")
         let deny = try #require(object(HookMapper.output(for: .deny, provider: .claudeCode, payload: held.payload)))
         #expect((deny["decision"] as? [String: String])?["behavior"] == "deny")
+
+        let openCode = try #require(intake(#"{"hook_event_name":"PermissionRequest","session_id":"s","tool_name":"bash"}"#,
+                                           provider: "opencode", answer: true))
+        #expect(openCode.prompt?.kind == .permission(detail: "Allow command?"))
+        let openCodeAllow = try #require(object(HookMapper.output(for: .allow, provider: .openCode, payload: openCode.payload)))
+        #expect((openCodeAllow["decision"] as? [String: String])?["behavior"] == "allow")
     }
 
     @Test func passiveResponsesMatchEachProvider() {

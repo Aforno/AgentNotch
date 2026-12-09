@@ -25,7 +25,7 @@ enum AgentProvider: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 
     /// Providers whose hooks accept a decision written back from the notch.
-    var canAnswer: Bool { self == .codex || self == .claudeCode }
+    var canAnswer: Bool { self == .codex || self == .claudeCode || self == .openCode }
 
     /// Session IDs are `provider:nativeId`; subagents append `:agentId`.
     func sessionID(_ native: String) -> String { "\(rawValue):\(native)" }
@@ -128,6 +128,22 @@ struct PendingReply: Codable, Hashable, Identifiable, Sendable {
     var id = UUID()
     var title: String
     var kind: PromptKind
+    var createdAt = Date()
+
+    init(id: UUID = UUID(), title: String, kind: PromptKind, createdAt: Date = Date()) {
+        self.id = id
+        self.title = title
+        self.kind = kind
+        self.createdAt = createdAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        title = try container.decode(String.self, forKey: .title)
+        kind = try container.decode(PromptKind.self, forKey: .kind)
+        createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+    }
 }
 
 enum ReplyDecision: Hashable, Sendable {

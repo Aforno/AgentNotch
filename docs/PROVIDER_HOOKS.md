@@ -6,18 +6,19 @@ stdin to the app, prints the app's reply or the provider's passive response,
 and exits 0 even if Agent Notch is not running.
 
 Enabling Answer from the notch adds `--answer` and a 120-second timeout to
-Codex and Claude Code permission and elicitation handlers. Claude Code also gets
-narrow synchronous `PreToolUse` matchers for `AskUserQuestion` and
-`ExitPlanMode`; other tools keep a 5-second asynchronous observer. The app holds
-the relay's connection while the prompt is open. A notch click writes the
-provider decision JSON. If the app is unavailable or no answer arrives, the
-hook writes the passive response and the provider shows its own prompt. Claude
-permission handlers become synchronous only while this setting is enabled.
-Grok, Gemini, Antigravity, Cursor, and OpenCode do not wait for a decision.
-Gemini's Notification hook only reports status. Antigravity does not install
-PreToolUse: that hook requires `decision` (`allow`/`deny`/`ask`) and `{}`
-denies the tool. Stop writes `{"decision":"stop"}` so the turn can end.
-Cursor has no approval hook, and the OpenCode plugin does not wait.
+Codex and Claude Code permission and elicitation handlers, and switches
+OpenCode's `permission.ask` bridge to wait for a decision and apply
+`output.status`. Claude Code also gets narrow synchronous `PreToolUse`
+matchers for `AskUserQuestion` and `ExitPlanMode`; other tools keep a 5-second
+asynchronous observer. The app holds the relay's connection while the prompt is
+open. A notch click writes the provider decision JSON. If the app is
+unavailable or no answer arrives, the hook writes the passive response and the
+provider shows its own prompt. Claude permission handlers become synchronous
+only while this setting is enabled. Grok, Gemini, Antigravity, and Cursor do
+not wait for a decision. Gemini's Notification hook only reports status.
+Antigravity does not install PreToolUse: that hook requires `decision`
+(`allow`/`deny`/`ask`) and `{}` denies the tool. Stop writes
+`{"decision":"stop"}` so the turn can end. Cursor has no approval hook.
 
 Passive stdout is provider-specific. Claude Code receives empty stdout.
 Antigravity Stop writes `{"decision":"stop"}`. The other integrated providers

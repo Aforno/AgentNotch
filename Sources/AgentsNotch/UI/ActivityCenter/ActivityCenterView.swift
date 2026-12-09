@@ -48,7 +48,7 @@ struct ActivityCenterView: View {
                 Rectangle().fill(Palette.hairline).frame(width: 0.6)
                 Group {
                     if let session = selectedSession {
-                        ActivityDetailView(session: session, store: store) { reveal($0) }
+                        ActivityDetailView(runtime: runtime, session: session) { reveal($0) }
                     } else {
                         Text("Select a session").font(Fonts.title).foregroundStyle(Palette.secondaryText)
                     }

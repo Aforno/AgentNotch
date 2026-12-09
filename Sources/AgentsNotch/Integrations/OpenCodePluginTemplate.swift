@@ -11,15 +11,17 @@ enum OpenCodePluginTemplate {
             && source.contains("export const AgentNotchPlugin")
     }
 
-    static func data(relayURL: URL) -> Data {
+    static func data(relayURL: URL, answering: Bool = false) -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .withoutEscapingSlashes
         let encodedRelayPath = try? encoder.encode(relayURL.path)
         let relayLiteral = encodedRelayPath.map { String(decoding: $0, as: UTF8.self) } ?? "\"\""
+        let answerLiteral = answering ? "true" : "false"
         let source = """
         \(marker)
         // Reinstall from Agent Notch instead of editing this generated bridge.
         const relayPath = \(relayLiteral)
+        const answering = \(answerLiteral)
 
         const emit = async (payload) => {
           if (!payload?.session_id) return
@@ -32,6 +34,24 @@ enum OpenCodePluginTemplate {
             await process.exited
           } catch {
             // Monitoring is passive and must never interrupt OpenCode.
+          }
+        }
+
+        const ask = async (payload) => {
+          if (!payload?.session_id) return null
+          try {
+            const process = Bun.spawn([relayPath, "--provider", "opencode", "--answer"], {
+              stdin: new Blob([JSON.stringify(payload)]),
+              stdout: "pipe",
+              stderr: "ignore",
+            })
+            const text = await new Response(process.stdout).text()
+            await process.exited
+            const parsed = JSON.parse(text)
+            const behavior = parsed?.hookSpecificOutput?.decision?.behavior
+            return behavior === "allow" || behavior === "deny" ? behavior : null
+          } catch {
+            return null
           }
         }
 
@@ -121,15 +141,21 @@ enum OpenCodePluginTemplate {
               prompt: textFromParts(output.parts),
             })
           },
-          "permission.ask": async (input) => {
-            await emit({
+          "permission.ask": async (input, output) => {
+            const payload = {
               session_id: input.sessionID,
               cwd: directory,
               hook_event_name: "PermissionRequest",
               tool_name: input.type ?? input.permission ?? input.title,
               tool_input: input.metadata,
               timestamp: input.time?.created,
-            })
+            }
+            if (answering && output) {
+              const decision = await ask(payload)
+              if (decision) output.status = decision
+              return
+            }
+            await emit(payload)
           },
           "tool.execute.before": async (input, output) => {
             await emit({
