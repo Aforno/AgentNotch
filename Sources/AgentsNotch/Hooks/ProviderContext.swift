@@ -179,6 +179,7 @@ enum ProcessInfoReader {
             pid = Int32(info.pbi_ppid)
         }
         let program = environment["TERM_PROGRAM"]?.nonEmpty
+        let tmuxSocket = environment["TMUX"]?.split(separator: ",", maxSplits: 1).first.map(String.init)?.nonEmpty
         let origin = AgentOrigin(
             bundleIdentifier: environment["AGENTS_NOTCH_BUNDLE_IDENTIFIER"]?.nonEmpty
                 ?? environment["__CFBundleIdentifier"]?.nonEmpty
@@ -188,6 +189,9 @@ enum ProcessInfoReader {
             terminalProgram: program,
             terminalSessionIdentifier: ["TERM_SESSION_ID", "ITERM_SESSION_ID", "WEZTERM_PANE", "KITTY_WINDOW_ID"]
                 .lazy.compactMap { environment[$0]?.nonEmpty }.first,
+            tmuxPane: environment["TMUX_PANE"]?.nonEmpty,
+            tmuxSocket: tmuxSocket,
+            kittyListenOn: environment["KITTY_LISTEN_ON"]?.nonEmpty,
             tty: environment["TTY"]?.nonEmpty ?? bsdInfo(pid).flatMap { ttyPath($0.e_tdev) }
         )
         return origin == AgentOrigin() ? nil : origin

@@ -23,6 +23,24 @@ struct PresentationTests {
         #expect(OpenDestination.terminalFocusScript(origin("/dev/ttys004\" & do shell script \"x")) == nil)
     }
 
+    @Test func paneFocusCommandsValidateTmuxWezTermAndKitty() {
+        let tmux = OpenDestination.paneFocusCommand(AgentOrigin(tmuxPane: "%12", tmuxSocket: "/tmp/tmux-501/default"))
+        #expect(tmux?.executable == "tmux")
+        #expect(tmux?.arguments == ["-S", "/tmp/tmux-501/default", "select-window", "-t", "%12", ";", "select-pane", "-t", "%12"])
+        #expect(OpenDestination.paneFocusCommand(AgentOrigin(tmuxPane: "%12; rm -rf /")) == nil)
+
+        let wez = OpenDestination.paneFocusCommand(AgentOrigin(terminalProgram: "WezTerm", terminalSessionIdentifier: "42"))
+        #expect(wez?.executable == "wezterm")
+        #expect(wez?.arguments == ["cli", "activate-pane", "--pane-id", "42"])
+        #expect(OpenDestination.paneFocusCommand(AgentOrigin(terminalProgram: "WezTerm", terminalSessionIdentifier: "42;id")) == nil)
+
+        let kitty = OpenDestination.paneFocusCommand(AgentOrigin(
+            terminalProgram: "kitty", terminalSessionIdentifier: "7", kittyListenOn: "unix:/tmp/kitty-1"
+        ))
+        #expect(kitty?.executable == "kitty")
+        #expect(kitty?.arguments == ["@", "--to", "unix:/tmp/kitty-1", "focus-window", "--match", "id:7"])
+    }
+
     @Test func codexThreadsOpenOnlyForOfficialRootsOrSubagents() {
         var root = session("codex:abc-123")
         #expect(OpenDestination.codexThreadURL(for: root) == nil)

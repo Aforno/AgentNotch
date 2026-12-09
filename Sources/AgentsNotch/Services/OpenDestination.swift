@@ -48,6 +48,7 @@ enum OpenDestination: Hashable, Identifiable {
         case let .application(origin):
             Self.activate(origin)
         case let .terminal(origin):
+            Self.focusPane(origin)
             if let url = Self.iTermRevealURL(origin), NSWorkspace.shared.open(url) { return }
             if let script = Self.terminalFocusScript(origin), NSAppleScript(source: script)?.executeAndReturnError(nil) != nil {
                 return
@@ -83,6 +84,54 @@ enum OpenDestination: Hashable, Identifiable {
               let id = origin.terminalSessionIdentifier, id.wholeMatch(of: /[A-Za-z0-9_:.\-]{1,128}/) != nil
         else { return nil }
         return URL(string: "iterm2:///reveal?sessionid=\(id)")
+    }
+
+    /// Builds a validated pane-focus CLI invocation for tmux, WezTerm, or Kitty.
+    static func paneFocusCommand(_ origin: AgentOrigin) -> (executable: String, arguments: [String])? {
+        if let pane = origin.tmuxPane, pane.wholeMatch(of: /%\d{1,12}/) != nil {
+            var args: [String] = []
+            if let socket = origin.tmuxSocket, socket.hasPrefix("/"), !socket.contains("\n") {
+                args += ["-S", socket]
+            }
+            args += ["select-window", "-t", pane, ";", "select-pane", "-t", pane]
+            return ("tmux", args)
+        }
+        let bundle = origin.bundleIdentifier ?? origin.terminalProgram.flatMap { AgentOrigin.terminalPrograms[$0.lowercased()] }
+        if bundle == "com.github.wez.wezterm", let pane = origin.terminalSessionIdentifier,
+           pane.wholeMatch(of: /\d{1,12}/) != nil {
+            return ("wezterm", ["cli", "activate-pane", "--pane-id", pane])
+        }
+        if bundle == "net.kovidgoyal.kitty", let window = origin.terminalSessionIdentifier,
+           window.wholeMatch(of: /\d{1,12}/) != nil {
+            var args = ["@"]
+            if let listenOn = origin.kittyListenOn,
+               listenOn.wholeMatch(of: #/(unix|tcp):[A-Za-z0-9_./:@\-]{1,256}/#) != nil {
+                args += ["--to", listenOn]
+            }
+            args += ["focus-window", "--match", "id:\(window)"]
+            return ("kitty", args)
+        }
+        return nil
+    }
+
+    private static func focusPane(_ origin: AgentOrigin) {
+        guard let command = paneFocusCommand(origin), let executable = resolveExecutable(command.executable) else { return }
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = command.arguments
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try? process.run()
+    }
+
+    private static func resolveExecutable(_ name: String) -> URL? {
+        let directories = [
+            "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin",
+            "/Applications/WezTerm.app/Contents/MacOS", "/Applications/kitty.app/Contents/MacOS",
+        ]
+        return directories.lazy
+            .map { URL(fileURLWithPath: $0).appendingPathComponent(name) }
+            .first { FileManager.default.isExecutableFile(atPath: $0.path) }
     }
 
     /// Selects the Terminal.app tab whose tty matches. Only `/dev/ttysNNN` paths are interpolated.

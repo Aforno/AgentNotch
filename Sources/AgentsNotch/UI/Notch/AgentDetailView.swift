@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// One session pinned open in the notch: its prompt, relatives, plan, workflows, and recent activity.
@@ -81,9 +82,19 @@ struct AgentDetailView: View {
         }
         if !session.recentFiles.isEmpty {
             SectionLabel(title: "Recent files")
-            ForEach(session.recentFiles.prefix(3), id: \.self) { file in
-                Label(URL(fileURLWithPath: file).lastPathComponent, systemImage: "doc")
-                    .font(Fonts.mono).foregroundStyle(Palette.secondaryText)
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(session.recentFiles.prefix(3), id: \.self) { file in
+                    Button { NSWorkspace.shared.open(URL(fileURLWithPath: file)) } label: {
+                        Label(URL(fileURLWithPath: file).lastPathComponent, systemImage: "doc")
+                            .font(Fonts.mono)
+                            .foregroundStyle(Palette.secondaryText)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 3)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(NotchButtonStyle(kind: .row(inset: -6)))
+                    .help(file)
+                }
             }
         }
         if !session.events.isEmpty {
