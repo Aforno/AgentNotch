@@ -153,6 +153,9 @@ struct AgentOrigin: Codable, Hashable, Sendable {
     var processStartedAt: Date?
     var terminalProgram: String?
     var terminalSessionIdentifier: String?
+    var tmuxPane: String?
+    var tmuxSocket: String?
+    var kittyListenOn: String?
     var tty: String?
 
     /// True while the recorded PID still names the process we saw start.

@@ -31,8 +31,9 @@ public struct HookRequest: Codable, Sendable {
 
     /// Terminal and host hints used to return the user to the agent.
     public static let environmentKeys: Set<String> = [
-        "TERM_PROGRAM", "TERM_SESSION_ID", "ITERM_SESSION_ID", "WEZTERM_PANE", "KITTY_WINDOW_ID",
-        "AGENTS_NOTCH_APPLICATION_URL", "TTY", "__CFBundleIdentifier", "AGENTS_NOTCH_BUNDLE_IDENTIFIER", "GROK_HOOK_EVENT",
+        "TERM_PROGRAM", "TERM_SESSION_ID", "ITERM_SESSION_ID", "WEZTERM_PANE", "KITTY_WINDOW_ID", "KITTY_LISTEN_ON",
+        "TMUX", "TMUX_PANE", "AGENTS_NOTCH_APPLICATION_URL", "TTY", "__CFBundleIdentifier",
+        "AGENTS_NOTCH_BUNDLE_IDENTIFIER", "GROK_HOOK_EVENT",
     ]
 
     public static let maximumPayloadBytes = 1_048_576
