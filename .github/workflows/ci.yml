@@ -25,20 +25,32 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install repository tooling
-        run: brew install ripgrep
-
       - name: Show toolchain
+        id: toolchain
         run: |
           swift --version
           sw_vers
           uname -m
+          SWIFT_HASH="$(swift --version | shasum -a 256 | awk '{print $1}')"
+          echo "swift_hash=${SWIFT_HASH:0:12}" >> "$GITHUB_OUTPUT"
+
+      - name: Install repository tooling
+        if: matrix.os == 'macos-26'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          if ! command -v rg >/dev/null 2>&1; then
+            brew install ripgrep
+          fi
 
       - name: Verify repository hygiene
+        if: matrix.os == 'macos-26'
         run: ./script/check_repository.sh
 
       - name: Audit Homebrew cask
         if: matrix.os == 'macos-26'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
         run: |
           set -euo pipefail
           TAP="$(brew --repository)/Library/Taps/aforno/homebrew-agentnotch"
@@ -49,10 +61,22 @@ jobs:
           cp Casks/agent-notch.rb "$TAP/Casks/agent-notch.rb"
           brew style --cask aforno/agentnotch/agent-notch
 
+      - name: Cache Swift build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .build
+            ~/Library/Caches/org.swift.swiftpm
+          key: swift-${{ matrix.os }}-${{ steps.toolchain.outputs.swift_hash }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-${{ hashFiles('Sources/**', 'Tests/**') }}
+          restore-keys: |
+            swift-${{ matrix.os }}-${{ steps.toolchain.outputs.swift_hash }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-
+
       - name: Run debug tests
+        if: matrix.os == 'macos-15'
         run: swift test
 
       - name: Run release tests
+        if: matrix.os == 'macos-26'
         run: swift test -c release
 
       - name: Verify release disk image
