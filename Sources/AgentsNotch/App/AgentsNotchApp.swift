@@ -34,9 +34,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let panel = NotchPanelController(runtime: runtime)
         self.panel = panel
         runtime.panel = panel
-        let shortcut = GlobalShortcut { [weak self] in self?.runtime.openActivityCenter() }
+        let shortcut = GlobalShortcut { [weak self] slot in
+            switch slot {
+            case .activityCenter: self?.runtime.openActivityCenter()
+            case .notchToggle: self?.runtime.toggleNotch()
+            }
+        }
         self.shortcut = shortcut
-        runtime.shortcutChanged = { shortcut.register($0) }
+        runtime.shortcutChanged = { shortcut.register($0, for: .activityCenter) }
+        runtime.notchShortcutChanged = { shortcut.register($0, for: .notchToggle) }
         panel.show()
         runtime.start()
         if !UserDefaults.standard.bool(forKey: AppPreferences.Key.hasCompletedOnboarding) {

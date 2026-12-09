@@ -21,8 +21,10 @@ private struct Island: Equatable {
 /// The whole notch surface: picks a presentation from the store and morphs between them.
 struct NotchRootView: View {
     let runtime: AppRuntime
-    let geometry: DisplayGeometry
+    let display: DisplayModel
     let onSizeChange: (CGSize) -> Void
+
+    private var geometry: DisplayGeometry { display.geometry }
 
     @State private var pointerInside = false
     @State private var isHovering = false
@@ -135,6 +137,16 @@ struct NotchRootView: View {
             guard case let .notch(id) = destination, store.session(id) != nil else { return }
             animate { selectedID = id }
             runtime.consumeRequestedSession()
+        }
+        .onChange(of: runtime.notchToggleRequest) {
+            animate {
+                if selectedID != nil || isHovering {
+                    selectedID = nil
+                    isHovering = false
+                } else {
+                    isHovering = true
+                }
+            }
         }
     }
 

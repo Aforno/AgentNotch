@@ -94,4 +94,24 @@ struct PresentationTests {
         service.showReady { choices.append($0) }
         #expect(choices == [.install, .install])
     }
+
+    @Test @MainActor func hideInFullscreenOmitsFullScreenAuxiliary() {
+        #expect(NotchPanelController.collectionBehavior(hideInFullscreen: false).contains(.fullScreenAuxiliary))
+        #expect(!NotchPanelController.collectionBehavior(hideInFullscreen: true).contains(.fullScreenAuxiliary))
+    }
+
+    @Test func longTaskCompletionNotificationsFilterShortAndChildSessions() {
+        let start = Date(timeIntervalSince1970: 1_000)
+        var long = AgentSession(event: AgentEvent(sessionId: "codex:1", provider: .codex, state: .running, activity: "", timestamp: start))
+        long.complete(as: .completed, at: start.addingTimeInterval(65))
+        #expect(Notifications.shouldNotifyCompletion(long))
+
+        var short = AgentSession(event: AgentEvent(sessionId: "codex:2", provider: .codex, state: .running, activity: "", timestamp: start))
+        short.complete(as: .completed, at: start.addingTimeInterval(15))
+        #expect(!Notifications.shouldNotifyCompletion(short))
+
+        var child = long
+        child.parentSessionId = "codex:0"
+        #expect(!Notifications.shouldNotifyCompletion(child))
+    }
 }

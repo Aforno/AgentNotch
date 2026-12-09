@@ -29,12 +29,14 @@ final class AppRuntime {
     /// A session another surface asked the notch or Activity Center to show.
     private(set) var requestedSession: SessionDestination?
     private(set) var searchRequest = 0
+    private(set) var notchToggleRequest = 0
     var settingsPane = SettingsPane.general
     /// True when the notch surface is off or unavailable; the menu bar item then appears.
     var surfaceHidden = false
     @ObservationIgnored var route: (Route) -> Void = { _ in }
     @ObservationIgnored weak var panel: NotchPanelController?
     @ObservationIgnored var shortcutChanged: (GlobalShortcutChoice) -> Void = { _ in }
+    @ObservationIgnored var notchShortcutChanged: (GlobalShortcutChoice) -> Void = { _ in }
 
     @ObservationIgnored private let socketURL: URL
     @ObservationIgnored private let history: SessionHistory
@@ -264,6 +266,12 @@ final class AppRuntime {
     func openActivityCenter(search: Bool = false) {
         if search { searchRequest += 1 }
         route(.activityCenter(search: search))
+    }
+
+    func toggleNotch() {
+        guard panel?.isSurfaceEnabled == true else { return openActivityCenter() }
+        panel?.show()
+        notchToggleRequest += 1
     }
 
     func openSettings(_ pane: SettingsPane? = nil) {

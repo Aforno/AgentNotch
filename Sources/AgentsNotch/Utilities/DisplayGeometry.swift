@@ -1,4 +1,15 @@
 import AppKit
+import Observation
+
+@Observable
+@MainActor
+final class DisplayModel {
+    var geometry: DisplayGeometry
+
+    init(_ geometry: DisplayGeometry = .fallback) {
+        self.geometry = geometry
+    }
+}
 
 struct DisplayGeometry: Equatable {
     let screenFrame: CGRect
