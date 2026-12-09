@@ -66,6 +66,30 @@ struct HookInstallerTests {
         #expect(!FileManager.default.fileExists(atPath: AgentProvider.cursor.hooksURL(home: home).path))
     }
 
+    @Test func detectedProvidersMatchExistingConfigDirectories() throws {
+        try FileManager.default.createDirectory(at: home.appendingPathComponent(".claude"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: home.appendingPathComponent(".cursor"), withIntermediateDirectories: true)
+        #expect(installer.detectedProviders() == [.claudeCode, .cursor])
+    }
+
+    @Test func relaySelfTestVerifiesExecutableAndPassiveOutput() throws {
+        let missing = home.appendingPathComponent("missing-relay")
+        if case .failed = Integrations.runRelayTest(relay: missing, provider: .codex) {
+            // Expected failure when relay is absent.
+        } else {
+            Issue.record("Expected failure for missing relay")
+        }
+
+        let relay = home.appendingPathComponent("ok-relay")
+        try Data("#!/bin/sh\ncat >/dev/null\nprintf '{}\\n'\n".utf8).write(to: relay)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: relay.path)
+        if case .passed = Integrations.runRelayTest(relay: relay, provider: .codex) {
+            // Expected success when relay returns the provider's passive response.
+        } else {
+            Issue.record("Expected relay self-test to pass")
+        }
+    }
+
     @Test func malformedSettingsAreNeverOverwritten() async throws {
         try writeSettings(.geminiCLI, "{ not json")
         await #expect(throws: HookInstaller.Failure.self) { try await installer.install(.geminiCLI, answering: false) }

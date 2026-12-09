@@ -19,6 +19,24 @@ struct OnboardingView: View {
                         }
                     }
                     HealthMessages(runtime: runtime)
+                    let detected = runtime.integrations.detectedUninstalled
+                    if !detected.isEmpty {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Detected on this Mac").font(Fonts.bodyEmphasis)
+                                Text(detected.map(\.displayName).joined(separator: ", "))
+                                    .font(Fonts.caption)
+                                    .foregroundStyle(Palette.secondaryText)
+                            }
+                            Spacer()
+                            Button("Install Detected") {
+                                Task { await runtime.integrations.installDetected(answering: AppRuntime.answersFromNotch) }
+                            }
+                            .buttonStyle(.prominent)
+                            .disabled(!runtime.integrations.busy.isEmpty)
+                        }
+                        .card()
+                    }
                     IntegrationList(runtime: runtime, allowsRemove: false)
                     Label("Observers run locally. Agent Notch does not upload source code or session history.",
                           systemImage: "lock")

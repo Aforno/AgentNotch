@@ -61,6 +61,19 @@ extension AgentProvider {
     }
 
     func hooksURL(home: URL) -> URL { home.appendingPathComponent(hooks.path) }
+
+    /// Top-level config directory used to detect whether the provider is present on this Mac.
+    var configDirectory: String {
+        switch self {
+        case .codex: ".codex"
+        case .claudeCode: ".claude"
+        case .grok: ".grok"
+        case .geminiCLI: ".gemini"
+        case .antigravity: ".gemini/config"
+        case .openCode: ".config/opencode"
+        case .cursor: ".cursor"
+        }
+    }
 }
 
 /// Writes and removes Agent Notch's hooks. Every handler whose command runs the
@@ -94,6 +107,17 @@ actor HookInstaller {
     }
 
     nonisolated var relay: URL { home.appendingPathComponent(".agentnotch/bin/agentnotch-hook") }
+
+    /// True when the provider's config directory already exists on disk.
+    nonisolated func isDetected(_ provider: AgentProvider) -> Bool {
+        var isDirectory: ObjCBool = false
+        let path = home.appendingPathComponent(provider.configDirectory).path
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue
+    }
+
+    nonisolated func detectedProviders() -> [AgentProvider] {
+        AgentProvider.allCases.filter(isDetected)
+    }
 
     /// Recognizes both legacy JSON escaping and the current installed commands.
     nonisolated func isInstalled(_ provider: AgentProvider) throws -> Bool {

@@ -32,6 +32,9 @@ struct IntegrationList: View {
                 if let hook = integrations.unrecognized[provider] {
                     UnrecognizedLine(hook: hook)
                 }
+                if let result = integrations.testResults[provider] {
+                    TestResultLine(result: result)
+                }
             }
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -40,9 +43,15 @@ struct IntegrationList: View {
                     Task { await integrations.install(provider, answering: answering) }
                 }
                 .buttonStyle(.pill)
-            } else if allowsRemove {
-                Button("Remove", role: .destructive) { Task { await integrations.uninstall(provider) } }
-                    .buttonStyle(.destructive)
+            } else {
+                HStack(spacing: 8) {
+                    Button("Test") { Task { await integrations.test(provider) } }
+                        .buttonStyle(.pill)
+                    if allowsRemove {
+                        Button("Remove", role: .destructive) { Task { await integrations.uninstall(provider) } }
+                            .buttonStyle(.destructive)
+                    }
+                }
             }
         }
         .disabled(integrations.busy.contains(provider))
@@ -70,6 +79,23 @@ private struct UnrecognizedLine: View {
             .help("The payload can include prompt text. Review it before sharing.")
         }
         .font(Fonts.footnote)
+    }
+}
+
+private struct TestResultLine: View {
+    let result: Integrations.TestResult
+
+    var body: some View {
+        switch result {
+        case .passed:
+            Label("Relay test passed", systemImage: "checkmark.circle.fill")
+                .font(Fonts.footnote)
+                .foregroundStyle(Palette.success)
+        case let .failed(message):
+            Label(message, systemImage: "xmark.circle.fill")
+                .font(Fonts.footnote)
+                .foregroundStyle(Palette.failure)
+        }
     }
 }
 
