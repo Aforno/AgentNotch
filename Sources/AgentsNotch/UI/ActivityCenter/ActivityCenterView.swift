@@ -235,6 +235,11 @@ struct ActivityCenterView: View {
                     ForEach(OpenDestination.all(for: session)) { destination in
                         Button(destination.title) { destination.open() }
                     }
+                    Button("Copy Summary") {
+                        let summary = ActivityDetailView.markdownSummary(for: session)
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(summary, forType: .string)
+                    }
                     if !session.isActive {
                         Button("Remove from History", role: .destructive) {
                             store.update { $0.removeAll { $0.id == session.id } }

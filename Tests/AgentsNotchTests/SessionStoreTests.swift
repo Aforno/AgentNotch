@@ -88,6 +88,19 @@ struct SessionStoreTests {
         store.ingest(event("live", .running, at: 1))
         store.prune(completedBefore: Date(timeIntervalSince1970: 50))
         #expect(Set(store.sessions.map(\.id)) == ["new", "live"])
+        #expect(SessionHistory.retention(days: 0) == nil)
+        #expect(SessionHistory.retention(days: 30) == TimeInterval(30 * 86_400))
+    }
+
+    @Test func waitingDurationAccumulatesAcrossWaitIntervals() {
+        store.ingest(event("w", .thinking, hook: .userPromptSubmit, at: 10))
+        store.ingest(event("w", .waitingForUser, hook: .permissionRequest, at: 20))
+        store.ingest(event("w", .running, hook: .postToolUse, at: 35))
+        store.ingest(event("w", .waitingForUser, hook: .permissionRequest, at: 40))
+        store.ingest(event("w", .completed, hook: .stop, at: 50))
+        let session = store.session("w")
+        #expect(session?.totalDuration() == 40)
+        #expect(session?.totalWaitingDuration() == 25)
     }
 
     @Test func duplicateLaunchAndFailedHistoryRecoveryPreserveTheOriginalFile() throws {

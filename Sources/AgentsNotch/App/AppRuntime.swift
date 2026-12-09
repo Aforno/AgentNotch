@@ -217,7 +217,8 @@ final class AppRuntime {
 
     func pruneHistory() {
         let days = UserDefaults.standard.integer(forKey: AppPreferences.Key.historyRetentionDays)
-        store.prune(completedBefore: Date().addingTimeInterval(-SessionHistory.retention(days: days)))
+        guard let window = SessionHistory.retention(days: days) else { return }
+        store.prune(completedBefore: Date().addingTimeInterval(-window))
     }
 
     private func scheduleSave() {

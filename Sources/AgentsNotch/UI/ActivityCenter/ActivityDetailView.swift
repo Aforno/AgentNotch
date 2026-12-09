@@ -106,6 +106,12 @@ struct ActivityDetailView: View {
             HStack(alignment: .top, spacing: 16) {
                 Text(session.displayTitle).font(Fonts.display).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                Button {
+                    let summary = Self.markdownSummary(for: session)
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(summary, forType: .string)
+                } label: { Label("Copy Summary", systemImage: "doc.on.doc") }
+                    .buttonStyle(.pill)
                 ForEach(OpenDestination.all(for: session)) { destination in
                     Button { destination.open() } label: { Label(destination.title, systemImage: destination.systemImage) }
                         .buttonStyle(.pill)
@@ -119,6 +125,10 @@ struct ActivityDetailView: View {
                 Text(session.state.displayName).foregroundStyle(session.state.color)
                 Text("·").foregroundStyle(Palette.quaternaryText)
                 ElapsedLabel(since: session.updatedAt, phrased: true)
+                if let duration = Self.durationSummary(for: session) {
+                    Text("·").foregroundStyle(Palette.quaternaryText)
+                    Text(duration).monospacedDigit()
+                }
             }
             .foregroundStyle(Palette.secondaryText)
             Text(session.activity).font(Fonts.body).foregroundStyle(Palette.secondaryText)
@@ -133,6 +143,44 @@ struct ActivityDetailView: View {
             SectionLabel(title: title, trailing: "\(count)")
             VStack(alignment: .leading, spacing: 9) { content() }.card()
         }
+    }
+
+    nonisolated static func durationSummary(for session: AgentSession, at now: Date = Date()) -> String? {
+        let total = session.totalDuration(at: now)
+        guard total >= 1 else { return nil }
+        let totalText = Duration.seconds(total.rounded()).formatted(.units(width: .narrow))
+        let waiting = session.totalWaitingDuration(at: now)
+        guard waiting >= 1 else { return "Ran \(totalText)" }
+        let waitingText = Duration.seconds(waiting.rounded()).formatted(.units(width: .narrow))
+        return "Ran \(totalText) (\(waitingText) waiting)"
+    }
+
+    nonisolated static func markdownSummary(for session: AgentSession, at now: Date = Date()) -> String {
+        var lines = ["## \(session.displayTitle)"]
+        var meta = [session.provider.displayName, session.state.displayName]
+        if let project = session.projectName { meta.append(project) }
+        if let duration = durationSummary(for: session, at: now) { meta.append(duration) }
+        lines.append(meta.joined(separator: " · "))
+        if let activity = session.activity.nonEmpty {
+            lines.append("")
+            lines.append(activity)
+        }
+        if let plan = session.plan, !plan.steps.isEmpty {
+            lines.append("")
+            lines.append("### Plan (\(plan.completedCount)/\(plan.steps.count))")
+            for step in plan.steps {
+                let mark = step.status == .completed ? "x" : " "
+                lines.append("- [\(mark)] \(step.title)")
+            }
+        }
+        if !session.recentFiles.isEmpty {
+            lines.append("")
+            lines.append("### Files")
+            for file in session.recentFiles {
+                lines.append("- `\(file)`")
+            }
+        }
+        return lines.joined(separator: "\n")
     }
 
     /// Events newest first, with each tool call's start folded into its finish.

@@ -26,6 +26,8 @@ struct AgentSession: Codable, Hashable, Identifiable, Sendable {
     var isInternalHelper = false
     /// Survives event eviction so a stale Stop cannot settle a newer turn.
     var turnStartedAt: Date?
+    var waitingSince: Date?
+    var waitingDuration: TimeInterval = 0
 
     static let eventLimit = 50
     static let historyLimit = 6
@@ -38,15 +40,53 @@ struct AgentSession: Codable, Hashable, Identifiable, Sendable {
         startedAt = event.timestamp
         updatedAt = event.timestamp
         turnStartedAt = event.hook == .userPromptSubmit ? event.timestamp : nil
+        waitingSince = event.state == .waitingForUser ? event.timestamp : nil
         mergeContext(event)
         advance(with: event)
         record(event)
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        provider = try container.decode(AgentProvider.self, forKey: .provider)
+        task = try container.decodeIfPresent(String.self, forKey: .task) ?? TaskTitle.untitled
+        activity = try container.decode(String.self, forKey: .activity)
+        state = try container.decode(AgentState.self, forKey: .state)
+        startedAt = try container.decode(Date.self, forKey: .startedAt)
+        updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+        completedAt = try container.decodeIfPresent(Date.self, forKey: .completedAt)
+        cwd = try container.decodeIfPresent(String.self, forKey: .cwd)
+        projectName = try container.decodeIfPresent(String.self, forKey: .projectName)
+        recentFiles = try container.decodeIfPresent([String].self, forKey: .recentFiles) ?? []
+        events = try container.decodeIfPresent([AgentEvent].self, forKey: .events) ?? []
+        applicationURL = try container.decodeIfPresent(URL.self, forKey: .applicationURL)
+        origin = try container.decodeIfPresent(AgentOrigin.self, forKey: .origin)
+        parentSessionId = try container.decodeIfPresent(String.self, forKey: .parentSessionId)
+        agentRole = try container.decodeIfPresent(String.self, forKey: .agentRole)
+        plan = try container.decodeIfPresent(AgentPlan.self, forKey: .plan)
+        workflows = try container.decodeIfPresent([AgentWorkflow].self, forKey: .workflows) ?? []
+        pendingReplies = try container.decodeIfPresent([PendingReply].self, forKey: .pendingReplies) ?? []
+        officialTitle = try container.decodeIfPresent(Bool.self, forKey: .officialTitle) ?? false
+        isInternalHelper = try container.decodeIfPresent(Bool.self, forKey: .isInternalHelper) ?? false
+        turnStartedAt = try container.decodeIfPresent(Date.self, forKey: .turnStartedAt)
+        waitingSince = try container.decodeIfPresent(Date.self, forKey: .waitingSince)
+        waitingDuration = try container.decodeIfPresent(TimeInterval.self, forKey: .waitingDuration) ?? 0
     }
 
     var isActive: Bool { state.isActive }
     var isSubagent: Bool { parentSessionId != nil }
     var pendingReply: PendingReply? { pendingReplies.last }
     var displayTitle: String { TaskTitle.displayable(task) ?? projectName ?? TaskTitle.untitled }
+
+    func totalDuration(at now: Date = Date()) -> TimeInterval {
+        max(0, (completedAt ?? now).timeIntervalSince(startedAt))
+    }
+
+    func totalWaitingDuration(at now: Date = Date()) -> TimeInterval {
+        let open = state == .waitingForUser ? waitingSince.map { max(0, now.timeIntervalSince($0)) } ?? 0 : 0
+        return waitingDuration + open
+    }
 
     /// Folds `event` in. Returns whether it advanced the session's state.
     /// Each hold in `advances(to:)` is a separately discovered ordering bug.
@@ -71,6 +111,7 @@ struct AgentSession: Codable, Hashable, Identifiable, Sendable {
 
     mutating func complete(as terminal: AgentState = .completed, at date: Date) {
         guard isActive else { return }
+        finishWaiting(at: date)
         state = terminal
         activity = terminal == .failed ? "Session failed" : "Session ended"
         completedAt = date
@@ -130,6 +171,11 @@ struct AgentSession: Codable, Hashable, Identifiable, Sendable {
         let keepsWait = state == .waitingForUser && !pendingReplies.isEmpty
             && event.state.isActive && event.state != .waitingForUser
         if !keepsWait {
+            if state == .waitingForUser, event.state != .waitingForUser {
+                finishWaiting(at: event.timestamp)
+            } else if event.state == .waitingForUser, waitingSince == nil {
+                waitingSince = event.timestamp
+            }
             state = event.state
             activity = event.activity.nonEmpty ?? activity
         }
@@ -184,6 +230,12 @@ struct AgentSession: Codable, Hashable, Identifiable, Sendable {
 
     private mutating func addReply(_ reply: PendingReply) {
         pendingReplies = pendingReplies.filter { $0.id != reply.id } + [reply]
+    }
+
+    private mutating func finishWaiting(at date: Date) {
+        guard let since = waitingSince else { return }
+        waitingDuration += max(0, date.timeIntervalSince(since))
+        waitingSince = nil
     }
 
     private mutating func settlePlan(at date: Date) {

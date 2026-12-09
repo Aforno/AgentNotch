@@ -9,8 +9,11 @@ struct SessionHistory: Sendable {
         self.url = url
     }
 
-    /// Completed sessions are kept at most a week; shorter user choices are honored.
-    static func retention(days: Int) -> TimeInterval { TimeInterval(min(max(days, 1), 7) * 86_400) }
+    /// Returns the retention window for finished sessions, or nil when retention is set to Forever (`<= 0`).
+    static func retention(days: Int) -> TimeInterval? {
+        guard days > 0 else { return nil }
+        return TimeInterval(min(days, 365) * 86_400)
+    }
 
     func load() throws -> (sessions: [AgentSession], notice: String?) {
         let data: Data
