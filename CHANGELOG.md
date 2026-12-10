@@ -6,8 +6,22 @@ use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-10
+
 ### Added
 
+- Answer OpenCode prompts from the notch or Activity Center, and allow or deny
+  supported permission requests directly from macOS notifications.
+- Activity Center shows how long sessions spent working and waiting, and can
+  copy session summaries as Markdown. Settings offers retention from 3 days
+  through Forever.
+- Return to the originating tmux, WezTerm, or Kitty pane, and open files directly
+  from the notch.
+- Hide the notch in fullscreen, toggle it with a global shortcut, and opt into
+  notifications when tasks that ran for at least a minute finish.
+- Onboarding detects installed providers and offers to set them up together.
+  Settings → Integrations can test the hook relay, and
+  `script/simulate_notch.sh` can replay hook fixtures.
 - Settings → Integrations shows when a provider sends a hook Agent Notch cannot
   read, usually a sign that the provider changed its hook format. Copy payload
   puts it on the clipboard for a bug report.
@@ -32,6 +46,7 @@ use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The notch keeps its expanded state when it moves between displays.
 - Settings menus sit at the trailing edge again, tabs keep their size when
   selected, and disabled rows fade.
 - Failure notifications stay off until attention notifications are on, so
@@ -47,7 +62,6 @@ use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The debug event simulator and gallery.
 - Third-party `AgentEvent` senders. The socket now accepts only the bundled
   relay's format.
-
 
 ## [0.3.2] - 2026-11-25
 
