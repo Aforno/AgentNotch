@@ -209,28 +209,65 @@ jobs:
               --title "Agent Notch $VERSION"
           fi
 
-      - name: Point Homebrew cask at this release
-        if: vars.RELEASE_MODE != 'unsigned-prerelease'
+      - name: Remove temporary signing keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/agent-notch-signing.keychain-db" || true
+
+  update-homebrew-cask:
+    needs: release
+    if: vars.RELEASE_MODE != 'unsigned-prerelease'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Check out the default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - name: Open a Homebrew cask update pull request
         env:
           GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          VERSION="$(tr -d '[:space:]' < VERSION)"
-          CHECKSUM="$GITHUB_WORKSPACE/dist/Agent-Notch-$VERSION-macOS-arm64.dmg.sha256"
-          git fetch origin "$DEFAULT_BRANCH"
-          git checkout -B "$DEFAULT_BRANCH" "origin/$DEFAULT_BRANCH"
-          ./script/update_cask.sh --version "$VERSION" --checksum-file "$CHECKSUM"
-          if git diff --quiet -- Casks/agent-notch.rb; then
+          VERSION="${GITHUB_REF_NAME#v}"
+          BRANCH="automation/homebrew-$GITHUB_REF_NAME"
+          CASK="Casks/agent-notch.rb"
+          CHECKSUM="Agent-Notch-$VERSION-macOS-arm64.dmg.sha256"
+          gh release download "$GITHUB_REF_NAME" --pattern "$CHECKSUM" --dir "$RUNNER_TEMP" --clobber
+          ./script/update_cask.sh --version "$VERSION" --checksum-file "$RUNNER_TEMP/$CHECKSUM"
+          if git diff --quiet -- "$CASK"; then
             echo "Homebrew cask unchanged for $VERSION"
             exit 0
           fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Casks/agent-notch.rb
-          git commit -m "Point Homebrew cask at ${VERSION}"
-          git push origin "$DEFAULT_BRANCH"
 
-      - name: Remove temporary signing keychain
-        if: always()
-        run: security delete-keychain "$RUNNER_TEMP/agent-notch-signing.keychain-db" || true
+          PR_URL="$(gh pr list --head "$BRANCH" --base "$DEFAULT_BRANCH" \
+            --json url,isCrossRepository --jq 'map(select(.isCrossRepository | not)) | .[0].url // empty')"
+          if [[ -n "$PR_URL" ]]; then
+            echo "Homebrew cask pull request already open at $PR_URL"
+            exit 0
+          fi
+
+          BRANCH_REF="refs/heads/$BRANCH"
+          REMOTE_BRANCH="$(git ls-remote --heads origin "$BRANCH_REF")"
+          if [[ -n "$REMOTE_BRANCH" ]]; then
+            # A previous attempt may have pushed the branch before PR creation failed.
+            git fetch origin "$BRANCH_REF"
+            if ! git diff --quiet FETCH_HEAD -- "$CASK"; then
+              echo "Existing branch $BRANCH has a different cask update" >&2
+              exit 1
+            fi
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add "$CASK"
+            git commit -m "Point Homebrew cask at $VERSION"
+            git push origin "HEAD:$BRANCH_REF"
+          fi
+
+          gh pr create --base "$DEFAULT_BRANCH" --head "$BRANCH" \
+            --title "Point Homebrew cask at $VERSION" \
+            --body "Updates the cask with the checksum published in the $GITHUB_REF_NAME release."

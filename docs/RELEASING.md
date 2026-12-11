@@ -66,11 +66,17 @@ Required Actions secrets for signed releases:
 - `SPARKLE_ED_PRIVATE_KEY` (base64 EdDSA seed matching `Resources/SparklePublicEDKey`)
 
 Pushing a `vX.Y.Z` tag validates it against `VERSION`, builds and notarizes the
-DMG, signs `appcast.xml`, publishes all assets to the GitHub release, and bumps
-`Casks/agent-notch.rb` on `main` (unless the cask already points to a newer
-version). Releases share a single `release` concurrency group.
+DMG, signs `appcast.xml`, and publishes all assets to the GitHub release. The
+`update-homebrew-cask` job opens a pull request with the published checksum
+when the cask needs an update. Releases share a single `release` concurrency
+group.
 
-If the automated cask push fails, update it locally from the published checksum:
+Keep **Allow GitHub Actions to create and approve pull requests** enabled in
+the repository's Actions settings. On the cask pull request, select **Approve
+workflows to run** if GitHub prompts for it, then merge once CI passes.
+
+If the cask job fails after the release is published, rerun the failed job or
+open a pull request with a cask update from the published checksum:
 
 ```sh
 ./script/update_cask.sh --version "$(tr -d '[:space:]' < VERSION)" \
