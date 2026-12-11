@@ -73,9 +73,14 @@ fi
 
 EXPECTED_SPARKLE_KEY="$(tr -d '[:space:]' < "$ROOT_DIR/Resources/SparklePublicEDKey")"
 EXPECTED_SPARKLE_FEED="https://github.com/Aforno/AgentNotch/releases/latest/download/appcast.xml"
+PREVIEW_FEED_TAG="${AGENT_NOTCH_PREVIEW_FEED_TAG:-nightly-preview}"
 if [[ "$PREVIEW_UPDATES" == true ]]; then
+  if [[ "$PREVIEW_FEED_TAG" != "stable-preview" && "$PREVIEW_FEED_TAG" != "nightly-preview" ]]; then
+    echo "AGENT_NOTCH_PREVIEW_FEED_TAG must be stable-preview or nightly-preview" >&2
+    exit 2
+  fi
   EXPECTED_SPARKLE_KEY="${SPARKLE_PREVIEW_ED_PUBLIC_KEY:?missing preview update public key}"
-  EXPECTED_SPARKLE_FEED="https://github.com/Aforno/AgentNotch/releases/download/nightly-preview/appcast.xml"
+  EXPECTED_SPARKLE_FEED="https://github.com/Aforno/AgentNotch/releases/download/${PREVIEW_FEED_TAG}/appcast.xml"
 fi
 ACTUAL_SPARKLE_KEY="$(plutil -extract SUPublicEDKey raw "$INFO_PLIST")"
 ACTUAL_SPARKLE_FEED="$(plutil -extract SUFeedURL raw "$INFO_PLIST")"

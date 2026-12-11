@@ -108,10 +108,17 @@ jobs:
             fi
             if [[ -n "$SPARKLE_PREVIEW_ED_PUBLIC_KEY" || -n "$SPARKLE_PREVIEW_ED_PRIVATE_KEY" ]]; then
               : "${SPARKLE_PREVIEW_ED_PRIVATE_KEY:?missing preview update signing key}"
+              export AGENT_NOTCH_PREVIEW_FEED_TAG="stable-preview"
               PREVIEW_ARGS+=(--preview-updates)
               echo "preview_updates=true" >> "$GITHUB_OUTPUT"
             fi
             ./script/package_release.sh "${PREVIEW_ARGS[@]}"
+            if [[ -n "$SPARKLE_PREVIEW_ED_PUBLIC_KEY" || -n "$SPARKLE_PREVIEW_ED_PRIVATE_KEY" ]]; then
+              VERSION="$(tr -d '[:space:]' < VERSION)"
+              ./script/generate_appcast.sh --preview-updates \
+                --archive "dist/Agent-Notch-$VERSION-macOS-arm64.dmg" \
+                --download-url-prefix "https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/"
+            fi
             exit 0
           fi
           API_KEY_PATH="$RUNNER_TEMP/AuthKey_${API_KEY_ID}.p8"
@@ -148,18 +155,50 @@ jobs:
           Try the [beta tester guide](https://github.com/Aforno/AgentNotch/blob/main/docs/BETA_TESTING.md) and include this release URL in feedback.
           EOF
             if [[ "$PREVIEW_UPDATES" == "true" ]]; then
-              printf '\nGet updates from **Settings → General → Updates** via the Nightly Preview feed.\n' >> "$NOTES_FILE"
+              printf '\nGet updates from **Settings → General → Updates** (Stable or Nightly preview channels).\n' >> "$NOTES_FILE"
             else
               printf '\n**Updates are manual.** Quit Agent Notch and replace it in Applications with the latest verified DMG.\n' >> "$NOTES_FILE"
             fi
+            PREVIEW_ASSETS=("$DMG" "$DMG.sha256")
+            if [[ -f dist/appcast.xml ]]; then
+              PREVIEW_ASSETS+=("dist/appcast.xml")
+            fi
             gh release create "$GITHUB_REF_NAME" \
-              "$DMG" \
-              "$DMG.sha256" \
+              "${PREVIEW_ASSETS[@]}" \
               --verify-tag \
               --generate-notes \
               --notes-file "$NOTES_FILE" \
               --prerelease \
               --title "Agent Notch $VERSION (Unsigned Preview)"
+            if [[ -f dist/appcast.xml ]]; then
+              STABLE_NOTES="$RUNNER_TEMP/stable-preview-notes.md"
+              cat > "$STABLE_NOTES" <<EOF
+          Rolling Sparkle feed for the latest tagged unsigned preview release: [${GITHUB_REF_NAME}](https://github.com/${GITHUB_REPOSITORY}/releases/tag/${GITHUB_REF_NAME}).
+          EOF
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git tag -f -a "stable-preview" -m "Agent Notch Stable Preview $VERSION" "$GITHUB_SHA"
+              git push -f origin "refs/tags/stable-preview"
+              if gh release view "stable-preview" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+                gh release edit "stable-preview" \
+                  --repo "$GITHUB_REPOSITORY" \
+                  --title "Agent Notch Stable Preview ($VERSION)" \
+                  --notes-file "$STABLE_NOTES" \
+                  --prerelease
+                gh release upload "stable-preview" \
+                  --repo "$GITHUB_REPOSITORY" \
+                  "dist/appcast.xml" \
+                  --clobber
+              else
+                gh release create "stable-preview" \
+                  "dist/appcast.xml" \
+                  --repo "$GITHUB_REPOSITORY" \
+                  --target "$GITHUB_SHA" \
+                  --title "Agent Notch Stable Preview ($VERSION)" \
+                  --notes-file "$STABLE_NOTES" \
+                  --prerelease
+              fi
+            fi
           else
             gh release create "$GITHUB_REF_NAME" \
               "$DMG" \

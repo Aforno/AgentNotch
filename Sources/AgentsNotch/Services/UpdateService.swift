@@ -2,38 +2,45 @@ import Foundation
 import Observation
 import Sparkle
 
-/// Which GitHub release feed Sparkle checks. Stable uses `SUFeedURL` from Info.plist;
-/// preview builds bake the preview feed into theirs.
+/// Which GitHub release feed Sparkle checks. Signed and unsigned preview builds
+/// each have their own Stable and Nightly feeds so Sparkle keys never cross tracks.
 enum UpdateChannel: String, CaseIterable, Identifiable {
-    case stable, nightly, preview
+    case stable, nightly
 
-    static let selectable: [Self] = [.stable, .nightly]
     static let releases = URL(string: "https://github.com/Aforno/AgentNotch/releases")
 
     var id: String { rawValue }
     var title: String { rawValue.capitalized }
 
-    private var tag: String? {
-        switch self {
-        case .stable: nil
-        case .nightly: "nightly"
-        case .preview: "nightly-preview"
+    /// Feed override for Sparkle; nil keeps the Info.plist feed on signed Stable builds.
+    func feedURL(preview: Bool) -> String? {
+        switch (self, preview) {
+        case (.stable, false): nil
+        case (.nightly, false): "https://github.com/Aforno/AgentNotch/releases/download/nightly/appcast.xml"
+        case (.stable, true): "https://github.com/Aforno/AgentNotch/releases/download/stable-preview/appcast.xml"
+        case (.nightly, true): "https://github.com/Aforno/AgentNotch/releases/download/nightly-preview/appcast.xml"
         }
     }
 
-    /// Feed override for Sparkle; nil keeps the Info.plist feed.
-    var feedURL: String? { tag.map { "https://github.com/Aforno/AgentNotch/releases/download/\($0)/appcast.xml" } }
-
-    var releasePage: URL? { UpdateChannel.releases?.appendingPathComponent(tag.map { "tag/\($0)" } ?? "latest") }
+    func releasePage(preview: Bool) -> URL? {
+        switch (self, preview) {
+        case (.stable, false): Self.releases?.appendingPathComponent("latest")
+        case (.nightly, false): Self.releases?.appendingPathComponent("tag/nightly")
+        case (.stable, true): Self.releases?.appendingPathComponent("tag/stable-preview")
+        case (.nightly, true): Self.releases?.appendingPathComponent("tag/nightly-preview")
+        }
+    }
 
     /// The channel an archive URL was published to, so a staged download from another channel is discarded.
     init?(archive: URL) {
         let release = archive.deletingLastPathComponent()
         guard release.deletingLastPathComponent().lastPathComponent == "download" else { return nil }
-        let tag = release.lastPathComponent
-        guard let channel = Self.allCases.first(where: { $0.tag == tag }) ?? (tag.hasPrefix("v") ? .stable : nil)
-        else { return nil }
-        self = channel
+        switch release.lastPathComponent {
+        case "nightly", "nightly-preview": self = .nightly
+        case "stable-preview": self = .stable
+        case let tag where tag.hasPrefix("v"): self = .stable
+        default: return nil
+        }
     }
 }
 
@@ -58,6 +65,8 @@ enum UpdateState {
 @MainActor
 final class UpdateService: NSObject, SPUUserDriver, SPUUpdaterDelegate {
     private(set) var state = UpdateState.idle
+    private(set) var channel: UpdateChannel
+    let isPreview: Bool
     /// Shows Settings so a user-initiated check has a visible result.
     @ObservationIgnored var presentStatus: () -> Void = {}
     @ObservationIgnored private var updater: SPUUpdater?
@@ -69,16 +78,34 @@ final class UpdateService: NSObject, SPUUserDriver, SPUUpdaterDelegate {
     private let bundle = Bundle.main
     private let defaults: UserDefaults
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, isPreview: Bool? = nil, defaultFeedURL: String? = nil) {
         self.defaults = defaults
+        let bundledFeed = defaultFeedURL ?? (bundle.object(forInfoDictionaryKey: "SUFeedURL") as? String)
+        let preview = isPreview
+            ?? (bundle.object(forInfoDictionaryKey: "SUVerifyUpdateBeforeExtraction") as? Bool == true
+                || bundledFeed?.contains("-preview/") == true)
+        self.isPreview = preview
+        if let saved = defaults.string(forKey: AppPreferences.Key.updateChannel),
+           let parsed = UpdateChannel(rawValue: saved) {
+            channel = parsed
+        } else if bundledFeed == UpdateChannel.nightly.feedURL(preview: true) {
+            channel = .nightly
+        } else {
+            channel = .stable
+        }
         super.init()
     }
 
     var currentVersion: String { bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0" }
+    var feedURL: String? { channel.feedURL(preview: isPreview) }
+    var releasePage: URL? { channel.releasePage(preview: isPreview) }
+    var stableReleasePage: URL? { UpdateChannel.stable.releasePage(preview: isPreview) }
 
-    var channel: UpdateChannel {
-        if bundle.object(forInfoDictionaryKey: "SUFeedURL") as? String == UpdateChannel.preview.feedURL { return .preview }
-        return defaults.string(forKey: AppPreferences.Key.updateChannel) == UpdateChannel.nightly.rawValue ? .nightly : .stable
+    func selectChannel(_ next: UpdateChannel) {
+        guard next != channel else { return }
+        channel = next
+        defaults.set(next.rawValue, forKey: AppPreferences.Key.updateChannel)
+        channelChanged()
     }
 
     private var autoInstall: Bool {
@@ -184,7 +211,7 @@ final class UpdateService: NSObject, SPUUserDriver, SPUUpdaterDelegate {
     // MARK: SPUUpdaterDelegate
 
     nonisolated func feedURLString(for _: SPUUpdater) -> String? {
-        MainActor.assumeIsolated { channel.feedURL }
+        MainActor.assumeIsolated { feedURL }
     }
 
     nonisolated func updater(_: SPUUpdater, didFinishUpdateCycleFor _: SPUUpdateCheck, error _: (any Error)?) {

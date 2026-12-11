@@ -241,33 +241,32 @@ private struct UpdateSection: View {
     let updates: UpdateService
     @AppStorage(AppPreferences.Key.automaticallyCheckForUpdates) private var autoCheck = true
     @AppStorage(AppPreferences.Key.automaticallyInstallUpdates) private var autoInstall = false
-    @AppStorage(AppPreferences.Key.updateChannel) private var channel = UpdateChannel.stable
 
     var body: some View {
         SettingsSection("Updates") {
             if case let .unavailable(reason) = updates.state {
-                version(reason) { link("View Downloads", updates.channel.releasePage) }
+                version(reason) { link("View Downloads", updates.releasePage) }
             } else {
                 Toggle("Check automatically", isOn: $autoCheck)
                 Toggle("Install automatically", isOn: $autoInstall)
                     .settingsDetail("Download updates and relaunch Agent Notch when they're ready.")
                     .disabled(!autoCheck)
-                if updates.channel == .preview {
-                    LabeledContent("Release channel", value: UpdateChannel.preview.title)
-                } else {
-                    LabeledContent("Release channel") {
-                        Picker("Release channel", selection: $channel) {
-                            ForEach(UpdateChannel.selectable) { Text($0.title).tag($0) }
-                        }
+                LabeledContent("Release channel") {
+                    Picker("Release channel", selection: Binding(
+                        get: { updates.channel },
+                        set: { updates.selectChannel($0) }
+                    )) {
+                        ForEach(UpdateChannel.allCases) { Text($0.title).tag($0) }
                     }
-                    .settingsDetail("Nightly builds track main and may be unstable.")
                 }
+                .settingsDetail(updates.isPreview
+                    ? "Unsigned preview builds. Nightly tracks main and may be unstable."
+                    : "Nightly builds track main and may be unstable.")
                 version(detail) { action }
             }
         }
         .onChange(of: autoCheck) { updates.preferencesChanged() }
         .onChange(of: autoInstall) { updates.preferencesChanged() }
-        .onChange(of: channel) { updates.channelChanged() }
     }
 
     private var detail: String? {
@@ -284,7 +283,7 @@ private struct UpdateSection: View {
         case .failed: Button("Retry") { updates.check() }.buttonStyle(.pill)
         case .checking: ProgressView().controlSize(.small)
         case .upToDate: Label("Up to date", systemImage: "checkmark.circle.fill").foregroundStyle(Palette.success)
-        case .aheadOfStable: link("Download latest stable", UpdateChannel.stable.releasePage)
+        case .aheadOfStable: link("Download latest stable", updates.stableReleasePage)
         case let .available(version, _): Button("Install \(version)") { updates.download() }.buttonStyle(.prominent)
         case let .downloading(_, progress): ProgressView(value: progress).frame(width: 72).controlSize(.small)
         case .ready: Button("Restart to Update") { updates.install() }.buttonStyle(.prominent)

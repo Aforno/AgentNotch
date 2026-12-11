@@ -1,36 +1,35 @@
 # UI guidelines
 
-Shared look lives in `Theme.swift`: true black surfaces, hairline separators,
+Shared styling lives in `Theme.swift`: true black surfaces, hairline separators,
 raised white-opacity fills, a four-step white text ladder (`Palette`), one type
-scale (`Fonts`), and state colours from `AgentState.color`. Do not use `.black`
-font weights. Settings, Activity Center, and onboarding share that look.
-Settings rows are a title plus detail, with switches and menus trailing.
+scale (`Fonts`), and state colors from `AgentState.color`. Do not use `.black`
+font weights. Settings, Activity Center, and onboarding all use these tokens.
+Settings rows pair a title and detail with trailing switches or menus.
 
-Every clickable surface answers the pointer through `NotchButtonStyle` (`.row`,
-`.glyph`, `.pill`, `.prominent`, `.destructive`). A surface whose height is
-capped must scroll: no control may be clipped out of reach. Notch panes measure
-their content with `ScrollingPane`, so the island grows to fit and scrolls past
-its cap.
+Every interactive surface uses `NotchButtonStyle` (`.row`, `.glyph`, `.pill`,
+`.prominent`, `.destructive`). Any height-capped surface must scroll so no
+control is clipped. Notch panes use `ScrollingPane` to fit content and scroll
+past their cap.
 
-## Notch presentation
+## Notch behavior
 
-- Stay collapsed for routine tool, edit, and completion activity.
-- Expand automatically only for permission or answer attention.
+- Stay collapsed for routine tool, edit, and completion events; auto-expand only
+  when an agent needs permission or an answer.
 - When answering is enabled and a waiting session has `pendingReply`, show its
-  prompt and available actions before the session list. Privacy mode hides the
-  prompt and disables its actions.
+  prompt and actions above the session list. Privacy mode hides the prompt and
+  disables its actions.
 - Show the three most recently updated agent groups in the expanded list.
-- Queue multiple waiting sessions and show waiting or failed descendants on
+- Queue multiple waiting sessions and surface waiting or failed descendants on
   their parent row.
-- Command-1, the notch chrome, or the global activity shortcut opens Activity
-  Center.
-- A clicked thread stays pinned until Back or a click outside the notch.
-- Thread detail offers Open in Codex/Open session/Open app and Open terminal as
-  separate actions when both origins exist. Reveal repository appears only
-  when no app, session, or terminal destination exists for a non-Codex
-  provider. Internal Codex helpers do not expose an origin action.
+- `⌘1`, the notch chrome, or the global activity shortcut opens Activity Center.
+- A clicked thread stays pinned until Back or an outside click.
+- Thread detail shows Open in Codex / Open session / Open app and Open terminal
+  as separate actions when both origins exist. Reveal repository appears only
+  when no other destination exists for a non-Codex provider. Internal Codex
+  helpers expose no origin action.
 
-UI behavior and layout changes need `./script/build_and_run.sh --verify` plus
-visual inspection of the packaged app at native scale. Socket and process
-health alone do not prove layout. Include screenshots in a pull request when
-layout changes.
+## Verification
+
+UI and layout changes require `./script/build_and_run.sh --verify` plus visual
+inspection of the packaged app at native scale. Include screenshots in PRs that
+change layout.

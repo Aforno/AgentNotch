@@ -6,6 +6,16 @@ use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Unsigned preview builds now include their own Stable (`stable-preview`) vs.
+  Nightly (`nightly-preview`) release channel toggle in Settings → General →
+  Updates.
+
+### Fixed
+
+- Fixed the notch panel failing to install its SwiftUI view on launch in 0.4.0.
+
 ## [0.4.0] - 2026-12-10
 
 ### Added

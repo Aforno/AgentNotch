@@ -7,6 +7,7 @@ import SwiftUI
 final class NotchPanelController: NSWindowController {
     private let runtime: AppRuntime
     private let display = DisplayModel()
+    private var hostingView: NSHostingView<NotchRootView>?
     private var currentSize = CGSize(width: DisplayGeometry.fallback.notchWidth, height: DisplayGeometry.fallback.notchHeight)
 
     private var geometry: DisplayGeometry { display.geometry }
@@ -62,13 +63,14 @@ final class NotchPanelController: NSWindowController {
         let updated = DisplayResolver.preferredScreen().map(DisplayGeometry.detect) ?? .fallback
         let geometryChanged = updated != display.geometry
         if geometryChanged { display.geometry = updated }
-        if window?.contentView == nil {
+        if hostingView == nil {
             let host = NSHostingView(rootView: NotchRootView(runtime: runtime, display: display) { [weak self] size in
                 // Resize outside SwiftUI's layout pass; resizing inside it re-enters NSHostingView.
                 DispatchQueue.main.async { self?.resize(to: size) }
             })
             host.safeAreaRegions = []
             host.sizingOptions = []
+            hostingView = host
             window?.contentView = host
             resize(to: CGSize(width: updated.notchWidth, height: updated.notchHeight))
         } else if geometryChanged {
