@@ -65,12 +65,17 @@ AUTOMATIC_UPDATE_CHECKS=true
 SPARKLE_PUBLIC_KEY_FILE="$ROOT_DIR/Resources/SparklePublicEDKey"
 SPARKLE_FEED_URL="https://github.com/Aforno/AgentNotch/releases/latest/download/appcast.xml"
 SPARKLE_PUBLIC_KEY="$(tr -d '[:space:]' < "$SPARKLE_PUBLIC_KEY_FILE")"
+PREVIEW_FEED_TAG="${AGENT_NOTCH_PREVIEW_FEED_TAG:-nightly-preview}"
 if [[ "$PREVIEW_UPDATES" == true ]]; then
   if [[ "$DEVELOPER_ID" == true || "$CONFIGURATION" != release || -z "${SPARKLE_PREVIEW_ED_PUBLIC_KEY:-}" ]]; then
     echo "--preview-updates requires a non-Developer ID release build and SPARKLE_PREVIEW_ED_PUBLIC_KEY" >&2
     exit 2
   fi
-  SPARKLE_FEED_URL="https://github.com/Aforno/AgentNotch/releases/download/nightly-preview/appcast.xml"
+  if [[ "$PREVIEW_FEED_TAG" != "stable-preview" && "$PREVIEW_FEED_TAG" != "nightly-preview" ]]; then
+    echo "AGENT_NOTCH_PREVIEW_FEED_TAG must be stable-preview or nightly-preview" >&2
+    exit 2
+  fi
+  SPARKLE_FEED_URL="https://github.com/Aforno/AgentNotch/releases/download/${PREVIEW_FEED_TAG}/appcast.xml"
   SPARKLE_PUBLIC_KEY="$SPARKLE_PREVIEW_ED_PUBLIC_KEY"
 elif [[ "$DEVELOPER_ID" != true ]]; then
   MANUAL_UPDATES=true

@@ -1,5 +1,6 @@
 import Foundation
 import Sparkle
+import SwiftUI
 import Testing
 @testable import AgentsNotch
 
@@ -53,9 +54,33 @@ struct PresentationTests {
     @Test func archivesAreAttributedToTheirReleaseChannel() throws {
         let url = { (tag: String) in try #require(URL(string: "https://github.com/o/r/releases/download/\(tag)/App.zip")) }
         #expect(UpdateChannel(archive: try url("v1.2.0")) == .stable)
+        #expect(UpdateChannel(archive: try url("stable-preview")) == .stable)
         #expect(UpdateChannel(archive: try url("nightly")) == .nightly)
-        #expect(UpdateChannel(archive: try url("nightly-preview")) == .preview)
+        #expect(UpdateChannel(archive: try url("nightly-preview")) == .nightly)
         #expect(UpdateChannel(archive: try url("other")) == nil)
+    }
+
+    @Test @MainActor func previewBuildsSwitchBetweenStableAndNightlyPreviewFeeds() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let nightlyPreview = UpdateService(defaults: defaults, isPreview: true,
+                                           defaultFeedURL: UpdateChannel.nightly.feedURL(preview: true))
+        #expect(nightlyPreview.isPreview)
+        #expect(nightlyPreview.channel == .nightly)
+        #expect(nightlyPreview.feedURL?.hasSuffix("/nightly-preview/appcast.xml") == true)
+
+        nightlyPreview.selectChannel(.stable)
+        #expect(nightlyPreview.channel == .stable)
+        #expect(nightlyPreview.feedURL?.hasSuffix("/stable-preview/appcast.xml") == true)
+
+        let signed = UpdateService(defaults: defaults, isPreview: false, defaultFeedURL: nil)
+        #expect(!signed.isPreview)
+        #expect(signed.channel == .stable)
+        #expect(signed.feedURL == nil)
+        signed.selectChannel(.nightly)
+        #expect(signed.feedURL?.hasSuffix("/nightly/appcast.xml") == true)
     }
 
     @Test func toolStartsFoldIntoTheirFinish() {
@@ -116,6 +141,11 @@ struct PresentationTests {
     @Test @MainActor func hideInFullscreenOmitsFullScreenAuxiliary() {
         #expect(NotchPanelController.collectionBehavior(hideInFullscreen: false).contains(.fullScreenAuxiliary))
         #expect(!NotchPanelController.collectionBehavior(hideInFullscreen: true).contains(.fullScreenAuxiliary))
+    }
+
+    @Test @MainActor func notchPanelInstallsHostingViewOnInit() {
+        let controller = NotchPanelController(runtime: AppRuntime())
+        #expect(controller.window?.contentView is NSHostingView<NotchRootView>)
     }
 
     @Test func longTaskCompletionNotificationsFilterShortAndChildSessions() {
