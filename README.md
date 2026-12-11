@@ -1,238 +1,106 @@
 # Agent Notch
 
-Agent Notch sits on the MacBook notch and shows what your local coding agents
-are doing. Tool calls, file edits, and completions stay collapsed. Hover to
-expand, or it opens itself when an agent needs a permission or an answer. No
-Dock icon. No menu-bar extra.
+Agent Notch sits in the MacBook notch and shows what your local coding agents
+are doing. Routine tool calls, file edits, and completions stay collapsed; hover
+to expand, or let it open when an agent needs a permission or an answer. No Dock
+icon or menu-bar extra.
 
-Pre-1.0 public beta. The UI and provider hook mappings can still change before
-1.0.
+Pre-1.0 public beta. The UI and provider hook mappings may still change.
 
-It talks to Codex, Claude Code, Grok, Gemini CLI, Antigravity, OpenCode, and
-Cursor. Every integration runs the same tiny relay, which forwards the hook's
-input to the app over a local socket.
+Supported providers: Codex, Claude Code, Grok, Gemini CLI, Antigravity,
+OpenCode, and Cursor.
 
 ## Install
 
-Requirements: Apple Silicon Mac and macOS 14 or later.
+Requires an Apple Silicon Mac running macOS 14 or later.
 
-### Unsigned beta
+### Nightly preview (unsigned beta)
 
-Start with the [Nightly Preview](https://github.com/Aforno/AgentNotch/releases/tag/nightly-preview).
-Download `Agent-Notch-Nightly-macOS-arm64.dmg` and its matching `.sha256` file
-into the same folder. In Terminal, change to that folder and verify the DMG:
+Download `Agent-Notch-Nightly-macOS-arm64.dmg` and its `.sha256` file from the
+[Nightly Preview](https://github.com/Aforno/AgentNotch/releases/tag/nightly-preview)
+release into the same folder, verify the checksum, and drag `Agent Notch.app` to
+Applications:
 
 ```sh
 shasum -a 256 -c Agent-Notch-Nightly-macOS-arm64.dmg.sha256
 ```
 
-Continue only if it reports `OK`. Open the DMG, drag `Agent Notch.app` onto
-the **Applications** shortcut, and launch it from Applications. Unsigned
-previews have no Apple Developer ID and are not notarized by Apple. Check the
-release notes for the signing status of the build you download.
+Unsigned previews are not Developer ID signed or notarized. If macOS blocks
+launch, open it once, then go to **System Settings → Privacy & Security** and
+click **Open Anyway** ([Apple's instructions](https://support.apple.com/en-us/102445)).
 
-If macOS blocks the preview, try opening it once, then go to **System Settings
-→ Privacy & Security**, scroll to the blocked-app message, and click **Open
-Anyway**. Confirm the prompt. See [Apple's instructions](https://support.apple.com/en-us/102445).
-
-On first launch, connect a provider in Setup and follow any trust instructions.
-There is no Dock icon or permanent menu-bar extra: hover over the notch to open
-Activity Center or Settings. Displays without a hardware notch can use the
-virtual notch.
-
-Preview builds with in-app updates use **Settings → General → Updates**.
-If your build shows **View Downloads**, download and verify the new DMG, quit
-Agent Notch from Settings, then replace the app in `/Applications` and reopen
-it. Your local history and preferences stay in place.
-
-For a short first-use check and feedback instructions, see the
-[beta tester guide](docs/BETA_TESTING.md).
+On first launch, connect a provider in Setup. Hover over the notch (or the
+virtual notch on displays without a hardware notch) to open Activity Center or
+Settings. For testing notes and bug reports, see
+[docs/BETA_TESTING.md](docs/BETA_TESTING.md).
 
 ### Homebrew and signed releases
-
-This repository is a Homebrew tap. Install the current GitHub release with:
 
 ```sh
 brew tap Aforno/agentnotch https://github.com/Aforno/AgentNotch
 brew install --cask aforno/agentnotch/agent-notch
 ```
 
-Homebrew 6 does not trust a third-party tap when you add it. The fully
-qualified name trusts only this cask.
+Manual signed DMGs and `.sha256` checksums are on the
+[GitHub releases page](../../releases). Production releases are Developer ID
+signed and notarized.
 
-Later cask bumps land on `main` for signed releases. In signed packaged builds,
-go to **Settings → General → Updates**. Choose **Check for Updates**, then
-**Install** to download the update and relaunch. Turn on **Install automatically**
-to download and install future updates as soon as an automatic check finds one.
-Homebrew knows the app self-updates (`auto_updates true`). `brew upgrade --cask`
-is still available if you prefer it.
+In-app updates live under **Settings → General → Updates** (Homebrew is marked
+`auto_updates true`). If an unsigned preview shows **View Downloads** instead of
+**Check for Updates**, quit the app and replace it in `/Applications` manually;
+your history and preferences stay intact.
 
-For a manual signed install, download the DMG and matching `.sha256` file from the
-[GitHub releases page](../../releases). Verify it before you open the app:
+## Provider integrations
 
-```sh
-shasum -a 256 -c Agent-Notch-*-macOS-arm64.dmg.sha256
-```
+Install any combination of providers from **Settings → Integrations**. Agent
+Notch copies its relay binary to `~/.agentnotch/bin/agentnotch-hook`, adds
+non-destructive entries to each provider's config, and listens on a private Unix
+socket at `~/.agentnotch/agent.sock` (`0700` dir, `0600` socket).
 
-Open the DMG, drag `Agent Notch.app` onto the **Applications** shortcut, and
-launch it from Applications.
-Production releases are Developer ID signed and notarized. Unsigned previews
-are marked as prereleases; follow the beta instructions above.
+| Provider | Config path | Upstream docs |
+| --- | --- | --- |
+| Codex | `~/.codex/hooks.json` | [Codex hooks](https://learn.chatgpt.com/docs/hooks) · [Config](https://learn.chatgpt.com/docs/config-file/config-reference) |
+| Claude Code | `~/.claude/settings.json` | [Claude Code hooks](https://code.claude.com/docs/en/hooks) |
+| Grok | `~/.grok/hooks/agentnotch.json` | [Grok hooks](https://docs.x.ai/build/features/hooks) |
+| Gemini CLI | `~/.gemini/settings.json` | [Gemini CLI hooks](https://geminicli.com/docs/hooks/reference/) |
+| Antigravity | `~/.gemini/config/hooks.json` | [Antigravity hooks](https://antigravity.google/docs/hooks) |
+| Cursor | `~/.cursor/hooks.json` | [Cursor hooks](https://cursor.com/docs/hooks) |
+| OpenCode | `~/.config/opencode/plugins/agentnotch.js` | [OpenCode plugins](https://opencode.ai/docs/plugins/) |
+
+By default, every hook is a passive observer: it never blocks tools, injects
+context, or returns decisions. Turning on **Settings → Alerts & Privacy → Answer
+from the notch** lets Codex, Claude Code, and OpenCode hooks wait for a decision
+from the notch, Activity Center, or a macOS notification. If no answer arrives
+(or the app is closed), the hook falls back to the provider's own prompt. Grok,
+Gemini CLI, Antigravity, and Cursor remain display-only, and Cursor does not
+expose a hook for its native approval dialog.
+
+See [docs/PROVIDER_HOOKS.md](docs/PROVIDER_HOOKS.md) for per-provider behavior
+and quirks, and [docs/PROTOCOL.md](docs/PROTOCOL.md) for the local relay wire
+format.
+
+## Activity and privacy
+
+- **Notch & Activity Center**: Hover the notch to see the three most recently
+  updated sessions, or press `⌘1` to open Activity Center for full history,
+  filtering, search, plans, subagents, recent files, and jump-back links to your
+  IDE, terminal (Terminal.app, iTerm2, tmux, WezTerm, Kitty), or Finder.
+- **Local only**: Session history stays on your Mac. No analytics, telemetry, or
+  source upload. The only network traffic is Sparkle checking GitHub Releases
+  for updates when update checks are enabled.
 
 ## Develop from source
 
-Source builds need Swift 6.
+Requires Swift 6 on Apple Silicon (macOS 14+).
 
 ```sh
 ./script/build_and_run.sh --verify
 ```
 
-That builds both executables in debug, stages an ad-hoc signed
-`dist/Agent Notch.app`, embeds the hook relay, launches the bundle, and checks
-that the process and the private event socket stay up. The Codex desktop Run
-action calls the same script.
+This builds in debug, stages an ad-hoc signed `dist/Agent Notch.app` with the
+embedded relay, launches it, and checks that the app and socket stay up.
 
-On first launch, the setup window can install and test each provider observer.
-After that, press Command-1 or use the notch to open Activity Center. Hover
-until the notch fully expands to see the last three updated sessions.
-
-## Provider integrations
-
-Open Settings → Integrations and install Codex, Claude, Grok, Gemini,
-Antigravity, OpenCode, Cursor, or any mix of them. Agent Notch:
-
-1. copies its small relay to `~/.agentnotch/bin/agentnotch-hook`;
-2. installs an observer-only hook or plugin through the provider's supported
-   extension point, without replacing anything already there;
-3. listens on `~/.agentnotch/agent.sock` with directory mode `0700` and socket
-   mode `0600`. With Answer from the notch on, the same connection carries the
-   answer back.
-
-Config files:
-
-- Codex: `~/.codex/hooks.json`
-- Claude Code: `~/.claude/settings.json`
-- Grok: `~/.grok/hooks/agentnotch.json`
-- Gemini CLI: `~/.gemini/settings.json`
-- Antigravity: `~/.gemini/config/hooks.json`
-- Cursor: `~/.cursor/hooks.json`
-- OpenCode: `~/.config/opencode/plugins/agentnotch.js`
-
-In providers that have `/hooks`, that command shows the installed entries. Codex
-also requires new command hooks to be trusted.
-
-By default, provider hooks do not return decisions, inject context, or block
-tools. Enabling Settings → Alerts & Privacy → Answer from the notch makes Codex
-and Claude Code permission hooks wait up to 120 seconds for a supported answer.
-Claude's `AskUserQuestion` and `ExitPlanMode` hooks also wait, but unrelated
-`PreToolUse` events remain asynchronous observers. Grok, Gemini, Antigravity,
-Cursor, and OpenCode remain display-only. If the app is unavailable or no answer
-arrives, the provider shows its own prompt and Agent Notch still observes the wait.
-
-They subscribe to each provider's documented session, prompt, tool, permission,
-notification, and stop events. Claude Code observers use the documented
-exec-form `args` array with asynchronous command handlers, so they cannot block
-or control permission, elicitation, AskUserQuestion, or ExitPlanMode. Enabling
-Answer from the notch adds synchronous handlers only for provider events the
-notch can answer faithfully.
-
-The relay accepts the snake_case payload used by Codex, Claude Code, Gemini CLI,
-and Cursor, and Grok's camelCase payload. Antigravity uses camelCase
-(`conversationId`, nested `toolCall`) and omits the event name on stdin; the
-installed command passes `--event`. PreToolUse is not installed: Antigravity
-treats `{}` as a deny. Stop writes `{"decision":"stop"}`. The OpenCode bridge
-converts plugin events to that same observer payload.
-
-The only transcript read is a fail-open, size-capped Codex approval bridge. Do
-not add another parser.
-
-If a tool never goes through a provider's local hook path, we cannot show it as
-fine-grained activity.
-
-Cursor's current hook API has no passive event for its native approval prompt.
-Session, prompt, tool, failure, and completion activity still show. Cursor's own
-approval dialog cannot wake the notch.
-
-Grok sessions appear on their first agent-turn event. Grok also fires
-`SessionStart` for lifecycle-only CLI calls such as version probes. Those are
-ignored. No agent task has started.
-
-- [Codex hooks documentation](https://learn.chatgpt.com/docs/hooks)
-- [Codex configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference)
-- [Claude Code hooks reference](https://code.claude.com/docs/en/hooks)
-- [Grok hooks reference](https://docs.x.ai/build/features/hooks)
-- [Gemini CLI hooks reference](https://geminicli.com/docs/hooks/reference/)
-- [Antigravity hooks reference](https://antigravity.google/docs/hooks)
-- [OpenCode plugins reference](https://opencode.ai/docs/plugins/)
-- [Cursor hooks reference](https://cursor.com/docs/hooks)
-
-## Activity and attention
-
-The notch stays collapsed for routine work. It auto-expands only when an agent
-is waiting for a permission or an answer. Several waiting sessions form an
-attention queue. Optional macOS notifications include an Open Session action.
-Displays without a hardware notch can use the virtual notch or Activity Center.
-
-Activity Center keeps local session history. Filter by provider or status,
-search, and inspect plans, workflows, parent/child agents, recent files, and
-event details. Open in Codex returns directly to the captured desktop thread.
-Open session follows another provider's URL. Open app activates the captured
-IDE, launching it when needed. Open terminal brings the source emulator
-forward, and selects the tab in Terminal.app or iTerm2 when a TTY or session
-id is present. If no app, session, or terminal destination exists, Agent Notch
-reveals the working directory in Finder for non-Codex providers. Internal Codex
-helpers do not expose an open action because they are not navigable threads.
-Completed-history retention is in Settings.
-
-## Local protocol
-
-The relay sends the provider's raw hook input as one JSON line and prints what
-the app answers. All event mapping, prompts, and decision JSON live in the app.
-See [docs/PROTOCOL.md](docs/PROTOCOL.md).
-
-## Architecture
-
-- `AgentsNotchCore`: the wire format and Unix socket helpers that the app and
-  the relay share.
-- `AgentsNotchHook`: the relay that provider hooks run. It forwards stdin and
-  prints the reply.
-- `AgentsNotch`: the app. `HookServer` accepts relays. `HookMapper` turns
-  payloads into events. `SessionStore` folds events into sessions.
-  `HookInstaller` edits provider configs. The SwiftUI views render the store.
-
-Hooks are push-only. The app may read provider-owned files for context on a
-live hook, such as Codex thread titles and Grok workflows. It never invents
-sessions from disk.
-
-On launch, Agent Notch reconciles restored runners. It does not invent
-completion. Dead or recycled origin process IDs complete immediately. Verified
-waiting sessions stay waiting. Other actives enter a short `unknown`
-(Reconnecting) grace period until a live hook arrives or the grace expires.
-
-Session history stays on the machine. No analytics, no source upload, no remote
-telemetry. If update checking is on, the app fetches the Sparkle appcast from
-GitHub Releases at launch and once a day. Choosing Install or enabling automatic
-installation lets the app fetch the release DMG. Sparkle validates the update
-before replacing the app. Notifications are opt-in and delivered by macOS.
-
-## Remove Agent Notch
-
-Remove each installed provider integration from Settings → Integrations before
-deleting the app. That deletes only Agent Notch hook entries. Other provider
-config stays.
-
-If you installed with Homebrew:
-
-```sh
-brew uninstall --cask aforno/agentnotch/agent-notch
-```
-
-After quitting, optional local history and the copied relay live in:
-
-- `~/Library/Application Support/AgentNotch`
-- `~/.agentnotch`
-
-## Verification and releases
+Before opening a PR, run:
 
 ```sh
 swift test
@@ -241,17 +109,34 @@ swift test -c release
 ./script/check_repository.sh
 ```
 
-The ad-hoc package checks release configuration and bundle structure and can
-be shared as an explicitly labeled unsigned beta with its checksum. Maintainers
-follow [`docs/RELEASING.md`](docs/RELEASING.md) for
-Developer ID signing, notarization, stapling, checksums, Sparkle appcast
-signing, and GitHub release automation.
+### Layout
 
-## Security and contributing
+- `AgentsNotchCore`: wire format and Unix socket helpers shared by app and relay.
+- `AgentsNotchHook`: relay binary invoked by provider hooks; forwards stdin and
+  prints the app's reply.
+- `AgentsNotch`: the macOS app (`HookServer`, `HookMapper`, `SessionStore`,
+  `HookInstaller`, and SwiftUI views).
 
-Report vulnerabilities privately. See [`SECURITY.md`](SECURITY.md). Setup and
-pull-request expectations are in [`CONTRIBUTING.md`](CONTRIBUTING.md). Provider
-icon licensing and trademark notices are in
-[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+Further docs: [CONTRIBUTING.md](CONTRIBUTING.md),
+[docs/UI_GUIDELINES.md](docs/UI_GUIDELINES.md),
+[docs/RELEASING.md](docs/RELEASING.md).
 
-Agent Notch is available under the terms in [`LICENSE`](LICENSE).
+## Uninstall
+
+Remove installed provider integrations in **Settings → Integrations** before
+deleting the app so only Agent Notch's hook entries are cleaned up. If installed
+via Homebrew:
+
+```sh
+brew uninstall --cask aforno/agentnotch/agent-notch
+```
+
+Optional local data lives in `~/Library/Application Support/AgentNotch` and
+`~/.agentnotch`.
+
+## Security and license
+
+Report vulnerabilities privately per [SECURITY.md](SECURITY.md). Third-party
+licenses and provider icon attributions are in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Licensed under
+[LICENSE](LICENSE).

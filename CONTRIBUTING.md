@@ -1,17 +1,16 @@
-# Contributing to Agent Notch
+# Contributing
 
-Bug reports, focused fixes, documentation, and new provider adapters are
-welcome.
+Bug reports, focused fixes, docs, and provider integrations are welcome.
 
-## Development setup
+## Setup
 
-Requirements:
+Requires an Apple Silicon Mac (macOS 14+), Swift 6, and Git.
 
-- Apple Silicon Mac running macOS 14 or later
-- Swift 6 toolchain (package language mode is Swift 6)
-- Git
+```sh
+./script/build_and_run.sh --verify
+```
 
-Clone the repository and run the local checks:
+Before opening a PR, run the full check suite:
 
 ```sh
 swift test
@@ -20,34 +19,17 @@ swift test -c release
 ./script/check_repository.sh
 ```
 
-To launch a development build:
+## Guidelines
 
-```sh
-./script/build_and_run.sh --verify
-```
-
-## Making changes
-
-- Keep pull requests focused. Say what the user will see change.
-- Add regression tests for reducer, protocol, socket, persistence, or
-  integration configuration behavior.
-- Provider integration changes must preserve unrelated user configuration,
-  stay idempotent, and never turn the observer hook into a policy decision.
-- Do not commit build output, release archives, credentials, local agent data,
-  or scraped web caches.
+- Keep PRs focused and describe the user-visible change.
+- Add tests for reducer, protocol, socket, persistence, or installer changes.
+- Provider integrations must preserve unrelated user config, stay idempotent,
+  and remain passive observers by default.
+- Never commit build output, release archives, credentials, local agent data,
+  or scraped caches.
 - Update `CHANGELOG.md` for user-visible changes.
+- Include screenshots for meaningful UI changes (see
+  [docs/UI_GUIDELINES.md](docs/UI_GUIDELINES.md)).
 
-## Pull requests
-
-Before opening a pull request, run the commands above and include:
-
-- a short description of the problem and the fix;
-- tests you ran, including packaged-app verification when UI or runtime code
-  changes;
-- screenshots for meaningful UI changes;
-- any compatibility implications for supported provider hooks or plugins.
-
-Contributions are licensed under the project's license.
-
-Report security vulnerabilities privately as described in `SECURITY.md`, not in
-a public issue.
+Contributions are licensed under [LICENSE](LICENSE). Report security issues
+privately per [SECURITY.md](SECURITY.md).
