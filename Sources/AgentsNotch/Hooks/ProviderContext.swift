@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 
 /// Evidence read from provider-owned files: Codex titles and reviewer context,
 /// Grok's session tree and workflow state. Missing evidence changes nothing.
@@ -31,7 +32,9 @@ struct ProviderContext {
             context.titleIsOfficial = true
         }
         // Automatic reviewers answer the approval themselves; nothing waits on the user.
-        if payload.hook == .permissionRequest {
+        if payload.hook == .preToolUse {
+            _ = codexReviewer(payload)
+        } else if payload.hook == .permissionRequest {
             let reviewer = payload.approvalsReviewer?.nonEmpty ?? codexReviewer(payload)
             context.requiresApproval = !["auto_review", "guardian_subagent"].contains(normalized(reviewer?.nonEmpty))
         }
@@ -47,15 +50,57 @@ struct ProviderContext {
         }.first
     }
 
-    /// The reviewer recorded in the transcript's `turn_context` for this turn.
-    /// Without a turn id the newest context could belong to another turn, so none is used.
+    private struct CodexTurn: Hashable {
+        let session: String
+        let turn: String
+        let path: String
+    }
+
+    private static let reviewers = OSAllocatedUnfairLock(initialState: [CodexTurn: String]())
+
+    /// Warm the cache from the newest chunk on tool use. Only permission requests
+    /// search older chunks, e.g. when Agent Notch starts midway through a long turn.
     private static func codexReviewer(_ payload: HookPayload) -> String? {
-        guard let path = payload.transcriptPath?.nonEmpty, let turnId = payload.turnId?.nonEmpty else { return nil }
-        return jsonlTail(URL(fileURLWithPath: path), containing: "turn_context").lazy.compactMap { record in
-            guard record["type"]?.string == "turn_context", let context = record["payload"],
-                  context.string("turn_id", "turnId") == turnId else { return nil }
-            return context.string("approvals_reviewer", "approvalsReviewer") ?? ""
-        }.first
+        guard let path = payload.transcriptPath?.nonEmpty, let turn = payload.turnId?.nonEmpty else { return nil }
+        let key = CodexTurn(session: payload.sessionId, turn: turn, path: path)
+        if let cached = reviewers.withLock({ $0[key] }) { return cached }
+        guard let reviewer = transcriptReviewer(key, searchHistory: payload.hook == .permissionRequest) else { return nil }
+        reviewers.withLock { cache in
+            if cache.count >= 128 { cache.removeAll(keepingCapacity: true) }
+            cache[key] = reviewer
+        }
+        return reviewer
+    }
+
+    /// Read complete JSONL records newest first, carrying a split record across
+    /// chunk boundaries without buffering arbitrarily large tool outputs.
+    private static func transcriptReviewer(_ key: CodexTurn, searchHistory: Bool) -> String? {
+        guard let file = FileHandle(forReadingAtPath: key.path) else { return nil }
+        defer { try? file.close() }
+        guard var end = try? file.seekToEnd() else { return nil }
+        let chunk = 512 * 1024
+        let marker = Data(#""turn_context""#.utf8)
+        var suffix = Data()
+        while end > 0 {
+            let count = min(UInt64(chunk), end)
+            end -= count
+            guard (try? file.seek(toOffset: end)) != nil,
+                  var data = try? file.read(upToCount: Int(count)), data.count == count else { return nil }
+            data.append(suffix)
+            let boundary = end == 0 ? 0 : data.firstIndex(of: 0x0A) ?? data.endIndex
+            let records = data[boundary...]
+            if records.range(of: marker) != nil {
+                for line in records.split(separator: 0x0A).reversed() where line.range(of: marker) != nil {
+                    guard let record = try? JSONDecoder().decode(JSONValue.self, from: line),
+                          record["type"]?.string == "turn_context", let context = record["payload"],
+                          context.string("turn_id", "turnId") == key.turn else { continue }
+                    return context.string("approvals_reviewer", "approvalsReviewer")?.nonEmpty
+                }
+            }
+            guard searchHistory else { break }
+            suffix = data.prefix(min(boundary, chunk))
+        }
+        return nil
     }
 
     /// Records in the last 8 MiB of a JSONL file that mention `needle`, newest first.

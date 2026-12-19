@@ -247,6 +247,10 @@ actor HookInstaller {
     /// Match the executable and the complete generated argument list, including older shell quoting.
     private nonisolated func isOurs(_ handler: [String: Any], provider: AgentProvider) -> Bool {
         guard let command = (handler["command"] as? String)?.nonEmpty else { return false }
+        if provider == .codex, handler["args"] == nil {
+            let legacy = home.appendingPathComponent(".agentsnotch/bin/agentsnotch-hook").path
+            if command == legacy || command == "'\(legacy)'" { return true }
+        }
         let args: [String]
         if command == relay.path {
             guard let arguments = (handler["args"] ?? []) as? [String] else { return false }

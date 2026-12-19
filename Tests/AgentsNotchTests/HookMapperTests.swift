@@ -82,6 +82,39 @@ struct HookMapperTests {
         }
     }
 
+    @Test func codexFindsAutoReviewAcrossChunkBoundariesInLongTurns() throws {
+        let url = home.appendingPathExtension(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let context = #"{"type":"turn_context","payload":{"turn_id":"t","approvals_reviewer":"auto_review"}}"#
+        var data = Data((context + "\n").utf8)
+        // Place a chunk boundary inside the turn record, followed by one large tool output.
+        data.append(Data(#"{"type":"response_item","payload":""#.utf8))
+        data.append(Data(repeating: 0x61, count: (9 << 20) + 40 - data.count))
+        data.append(Data("\"}\n".utf8))
+        try data.write(to: url)
+        let json = #"{"hook_event_name":"PermissionRequest","session_id":"s","turn_id":"t","transcript_path":"\#(url.path)","tool_name":"Bash"}"#
+        let result = try #require(intake(json, provider: "codex", answer: true))
+        #expect(result.events.isEmpty)
+        #expect(result.prompt == nil)
+    }
+
+    @Test func codexCachesOnlyTheMatchingTurnAndRespectsExplicitReviewers() throws {
+        let url = home.appendingPathExtension(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let context = #"{"type":"turn_context","payload":{"turn_id":"t","approvals_reviewer":"guardian_subagent"}}"#
+        try Data(context.utf8).write(to: url)
+        func hook(_ event: String, turn: String = "t", reviewer: String = "") throws -> HookIntake {
+            let json = #"{"hook_event_name":"\#(event)","session_id":"s","turn_id":"\#(turn)","transcript_path":"\#(url.path)","tool_name":"Bash","approvals_reviewer":"\#(reviewer)"}"#
+            return try #require(intake(json, provider: "codex", answer: true))
+        }
+        _ = try hook("PreToolUse")
+        try Data().write(to: url)
+        #expect(try hook("PermissionRequest").events.isEmpty)
+        #expect(try hook("PermissionRequest", reviewer: "user").prompt != nil)
+        #expect(try hook("PermissionRequest", turn: "next").prompt != nil)
+        #expect(try hook("PermissionRequest", turn: "next", reviewer: "auto_review").events.isEmpty)
+    }
+
     @Test func permissionRequestHoldsOnlyInAnswerMode() throws {
         let json = #"{"hook_event_name":"PermissionRequest","session_id":"s","tool_name":"Bash","tool_input":{"command":"rm -rf build"}}"#
         #expect(try #require(intake(json)).prompt == nil)
