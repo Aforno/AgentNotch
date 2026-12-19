@@ -40,6 +40,16 @@ struct HookInstallerTests {
         #expect(hooks.keys.sorted() == ["Stop"])
     }
 
+    @Test func codexRefreshReplacesOnlyTheLegacyRelay() async throws {
+        let legacy = home.appendingPathComponent(".agentsnotch/bin/agentsnotch-hook").path
+        try writeSettings(.codex, #"{"hooks":{"Stop":[{"hooks":[{"command":"'\#(legacy)'"},{"command":"'\#(legacy)' custom"}]}]}}"#)
+        #expect(try await installer.refresh(.codex, answering: false))
+        let hooks = try #require(try settings(.codex)["hooks"] as? [String: Any])
+        let groups = try #require(hooks["Stop"] as? [[String: Any]])
+        let commands = groups.flatMap { $0["hooks"] as? [[String: Any]] ?? [] }.compactMap { $0["command"] as? String }
+        #expect(commands == ["'\(legacy)' custom", "'\(installer.relay.path)' '--provider' 'codex'"])
+    }
+
     @Test func reinstallingIsANoOp() async throws {
         try await installer.install(.codex, answering: true)
         let url = AgentProvider.codex.hooksURL(home: home)

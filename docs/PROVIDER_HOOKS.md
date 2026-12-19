@@ -29,11 +29,11 @@ provider shows its own prompt. Keep passive stdout rules in sync with
 table, and `HookMapper.map` is the single mapper.
 
 - **Codex**: Maps plan and workflow tools. Resolves titles from the last 8 MiB
-  of `session_index.jsonl`, and reads the transcript's last 8 MiB for
-  `approvals_reviewer` only when a `PermissionRequest` omits it (missing context
-  keeps the request visible; remove this fallback once Codex always supplies
-  it). `Interrupt` settles user interrupts; Codex has no `StopCancelled` or
-  `StopFailure`.
+  of `session_index.jsonl`. An explicit `PermissionRequest` reviewer wins.
+  Otherwise, the app uses the matching turn's reviewer cached during
+  `PreToolUse` or searches backward through the transcript in chunks.
+  Missing or unknown reviewers keep the request visible. `Interrupt` settles
+  user interrupts. Codex has no `StopCancelled` or `StopFailure`.
 - **Claude Code**: Uses exec-form `command`/`args` and async empty-stdout
   handlers by default. Ignores `idle_prompt` (a delayed ping after `Stop`).
 - **Grok**: Appears on its first agent turn (ignoring lifecycle-only
@@ -65,7 +65,7 @@ table, and `HookMapper.map` is the single mapper.
   standard observer payloads before invoking the relay.
 
 All disk reads for enrichment live in `ProviderContext` (titles, hierarchy,
-workflows, and the bounded Codex reviewer lookup). They never invent a live
+workflows, and the Codex reviewer lookup). They never invent a live
 session.
 
 ## Format drift and fixtures
