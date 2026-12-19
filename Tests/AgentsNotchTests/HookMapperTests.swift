@@ -104,7 +104,10 @@ struct HookMapperTests {
         let context = #"{"type":"turn_context","payload":{"turn_id":"t","approvals_reviewer":"guardian_subagent"}}"#
         try Data(context.utf8).write(to: url)
         func hook(_ event: String, turn: String = "t", reviewer: String = "") throws -> HookIntake {
-            let json = #"{"hook_event_name":"\#(event)","session_id":"s","turn_id":"\#(turn)","transcript_path":"\#(url.path)","tool_name":"Bash","approvals_reviewer":"\#(reviewer)"}"#
+            let json = #"""
+            {"hook_event_name":"\#(event)","session_id":"s","turn_id":"\#(turn)",
+             "transcript_path":"\#(url.path)","tool_name":"Bash","approvals_reviewer":"\#(reviewer)"}
+            """#
             return try #require(intake(json, provider: "codex", answer: true))
         }
         _ = try hook("PreToolUse")
