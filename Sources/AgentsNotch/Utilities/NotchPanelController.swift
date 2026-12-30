@@ -9,6 +9,7 @@ final class NotchPanelController: NSWindowController {
     private let runtime: AppRuntime
     private let defaults: UserDefaults
     private let screenCountProvider: () -> Int
+    private let hasAnyPhysicalNotchProvider: () -> Bool
     private let geometryProvider: (DisplayPreference) -> DisplayGeometry
     private let mouseLocationProvider: () -> NSPoint
     private let clockProvider: () -> TimeInterval
@@ -39,6 +40,9 @@ final class NotchPanelController: NSWindowController {
         runtime: AppRuntime,
         defaults: UserDefaults = .standard,
         screenCountProvider: @escaping () -> Int = { NSScreen.screens.count },
+        hasAnyPhysicalNotchProvider: @escaping () -> Bool = {
+            NSScreen.screens.contains { DisplayGeometry.detect(on: $0).hasPhysicalNotch }
+        },
         geometryProvider: @escaping (DisplayPreference) -> DisplayGeometry = { preference in
             DisplayResolver.preferredScreen(for: preference).map(DisplayGeometry.detect) ?? .fallback
         },
@@ -48,6 +52,7 @@ final class NotchPanelController: NSWindowController {
         self.runtime = runtime
         self.defaults = defaults
         self.screenCountProvider = screenCountProvider
+        self.hasAnyPhysicalNotchProvider = hasAnyPhysicalNotchProvider
         self.geometryProvider = geometryProvider
         self.mouseLocationProvider = mouseLocationProvider
         self.clockProvider = clockProvider
@@ -113,8 +118,13 @@ final class NotchPanelController: NSWindowController {
         hostingView != nil
     }
 
-    static func shouldMonitorPointer(isSurfaceEnabled: Bool, displayPreference: DisplayPreference, screenCount: Int) -> Bool {
-        isSurfaceEnabled && displayPreference == .pointer && screenCount > 1
+    /// Monitors pointer movement whenever the notch could appear on at least one display,
+    /// so moving onto a non-notched external display does not permanently lose the monitors.
+    static func shouldMonitorPointer(
+        notchEnabled: Bool, showVirtualNotch: Bool = true, hasAnyPhysicalNotch: Bool = true,
+        displayPreference: DisplayPreference, screenCount: Int
+    ) -> Bool {
+        notchEnabled && (showVirtualNotch || hasAnyPhysicalNotch) && displayPreference == .pointer && screenCount > 1
     }
 
     func show() {
@@ -181,7 +191,9 @@ final class NotchPanelController: NSWindowController {
 
     private func updatePointerMonitors() {
         let shouldMonitor = Self.shouldMonitorPointer(
-            isSurfaceEnabled: isSurfaceEnabled,
+            notchEnabled: cachedNotchEnabled,
+            showVirtualNotch: cachedShowVirtualNotch,
+            hasAnyPhysicalNotch: hasAnyPhysicalNotchProvider(),
             displayPreference: cachedDisplayPreference,
             screenCount: screenCountProvider()
         )

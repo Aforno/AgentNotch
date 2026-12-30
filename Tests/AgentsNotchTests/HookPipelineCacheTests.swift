@@ -217,4 +217,30 @@ struct HookPipelineCacheTests {
         let stopIntake = try #require(HookMapper.intake(parentStop, home: dir))
         #expect(stopIntake.events.last?.workflow?.id == "new")
     }
+
+    @Test func grokSubagentMissingCacheRecoversAfterTTLWhenMetaArrivesInExistingParent() throws {
+        let dir = tempDir("grokttl")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let parent = dir.appendingPathComponent(".grok/sessions/%2Frepo/parent1")
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+
+        let payload = HookPayload(
+            sessionId: "latechild", cwd: "/repo", workspaceRoot: "/repo", hookEventName: "PreToolUse", toolName: "Read"
+        )
+        // First lookup caches `.missing` while meta.json does not exist yet.
+        let initial = ProviderContext.resolve(payload, provider: .grok, home: dir, now: 100, subagentMissingTTL: 4)
+        #expect(initial.parentSessionId == nil)
+
+        // Writing meta.json inside the existing parent does not touch the bucket directory's mtime.
+        let sub = parent.appendingPathComponent("subagents/latechild")
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        try Data(#"{"parent_session_id":"parent1","description":"LateWorker"}"#.utf8)
+            .write(to: sub.appendingPathComponent("meta.json"))
+
+        // Within TTL, negative cache suppresses rescan; once TTL elapses, meta.json is discovered.
+        let withinTTL = ProviderContext.resolve(payload, provider: .grok, home: dir, now: 102, subagentMissingTTL: 4)
+        #expect(withinTTL.parentSessionId == nil)
+        let afterTTL = ProviderContext.resolve(payload, provider: .grok, home: dir, now: 105, subagentMissingTTL: 4)
+        #expect(afterTTL.parentSessionId == "parent1" && afterTTL.agentRole == "LateWorker")
+    }
 }

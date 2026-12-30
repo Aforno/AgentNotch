@@ -264,8 +264,8 @@ final class AppRuntime {
     private func handleStoreChange() {
         syncExitWatchers()
         if !store.hasUnknownSessions, let reconnectTask { reconnectTask.cancel(); self.reconnectTask = nil }
-        let immediate = store.consumeImmediateFlush()
-        if canSaveHistory { scheduleSave(immediate: immediate) }
+        guard canSaveHistory else { return }
+        scheduleSave(immediate: store.consumeImmediateFlush())
     }
 
     private func armReconnectGrace() {

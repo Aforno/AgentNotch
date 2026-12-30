@@ -22,13 +22,15 @@ struct ProviderContext {
         }
     }
 
-    static func resolve(_ payload: HookPayload, provider: AgentProvider, home: URL) -> ProviderContext {
+    static func resolve(_ payload: HookPayload, provider: AgentProvider, home: URL,
+                        now: TimeInterval = ProcessInfo.processInfo.systemUptime,
+                        subagentMissingTTL: TimeInterval = 4) -> ProviderContext {
         switch provider {
         case .codex: codex(payload, home: home.appendingPathComponent(".codex"))
         case .grok:
             grok(id: payload.sessionId, workspaces: [payload.workspaceRoot, payload.cwd], cwd: payload.cwd, home: home,
                  includeWorkflow: payload.hook?.isTurnEnd == true || [.subagentStart, .subagentStop, .sessionEnd].contains(payload.hook)
-                    || payload.toolName?.lowercased() == "workflow")
+                    || payload.toolName?.lowercased() == "workflow", now: now, subagentMissingTTL: subagentMissingTTL)
         default: ProviderContext()
         }
     }
@@ -182,7 +184,9 @@ struct ProviderContext {
     // MARK: Grok
 
     private struct GrokSubagentKey: Hashable { let bucketPath: String; let id: String }
-    private enum GrokSubagentEntry { case found(parentID: String, role: String?, owner: URL); case missing(mtimeSec: Int, mtimeNsec: Int) }
+    private enum GrokSubagentEntry {
+        case found(parentID: String, role: String?, owner: URL); case missing(mtimeSec: Int, mtimeNsec: Int, expiresAt: TimeInterval)
+    }
     private struct GrokSummaryEntry { let stamp: FileStamp; let title: String? }
     private static let grokSubagents = OSAllocatedUnfairLock(initialState: [GrokSubagentKey: GrokSubagentEntry]())
     private static let grokSummaries = OSAllocatedUnfairLock(initialState: [String: GrokSummaryEntry]())
@@ -194,7 +198,8 @@ struct ProviderContext {
 
     /// Walks `~/.grok/sessions/<workspace>/<session>` for the session's title,
     /// its parent (when it is a subagent), and the owner's latest workflow run.
-    private static func grok(id: String, workspaces: [String?], cwd: String?, home: URL, includeWorkflow: Bool) -> ProviderContext {
+    private static func grok(id: String, workspaces: [String?], cwd: String?, home: URL, includeWorkflow: Bool,
+                             now: TimeInterval = ProcessInfo.processInfo.systemUptime, subagentMissingTTL: TimeInterval = 4) -> ProviderContext {
         var context = ProviderContext()
         guard !id.isEmpty, !id.contains("/"), id != "..", id != "." else { return context }
         var seenWorkspaces = Set<String>()
@@ -206,7 +211,7 @@ struct ProviderContext {
             let own = bucket.appendingPathComponent(id, isDirectory: true)
             var ownerDirectory: URL?
             if FileManager.default.fileExists(atPath: own.path) { ownerDirectory = own }
-            else if let found = resolveGrokSubagent(id: id, in: bucket) {
+            else if let found = resolveGrokSubagent(id: id, in: bucket, now: now, missingTTL: subagentMissingTTL) {
                 context.parentSessionId = found.parentID; context.agentRole = found.role; ownerDirectory = found.owner
             }
             guard let ownerDirectory else { continue }
@@ -217,13 +222,14 @@ struct ProviderContext {
         return context
     }
 
-    private static func resolveGrokSubagent(id: String, in bucket: URL) -> (parentID: String, role: String?, owner: URL)? {
+    private static func resolveGrokSubagent(id: String, in bucket: URL, now: TimeInterval,
+                                            missingTTL: TimeInterval) -> (parentID: String, role: String?, owner: URL)? {
         guard let bucketStamp = FileStamp(path: bucket.path) else { return nil }
         let key = GrokSubagentKey(bucketPath: bucket.path, id: id)
         if let cached = grokSubagents.withLock({ $0[key] }) {
             switch cached {
             case let .found(parentID, role, owner): return (parentID, role, owner)
-            case let .missing(sec, nsec) where sec == bucketStamp.mtimeSec && nsec == bucketStamp.mtimeNsec: return nil
+            case let .missing(sec, nsec, exp) where sec == bucketStamp.mtimeSec && nsec == bucketStamp.mtimeNsec && now < exp: return nil
             case .missing: break
             }
         }
@@ -232,17 +238,15 @@ struct ProviderContext {
             guard let meta = readJSON(parent.appendingPathComponent("subagents/\(id)/meta.json")),
                   let parentID = meta["parent_session_id"]?.string else { continue }
             let role = meta.string("description", "subagent_type")
-            grokSubagents.withLock { cache in
-                if cache.count >= 256, cache[key] == nil { cache.removeAll(keepingCapacity: true) }
-                cache[key] = .found(parentID: parentID, role: role, owner: parent)
-            }
+            storeGrokSubagent(key, .found(parentID: parentID, role: role, owner: parent))
             return (parentID, role, parent)
         }
-        grokSubagents.withLock { cache in
-            if cache.count >= 256, cache[key] == nil { cache.removeAll(keepingCapacity: true) }
-            cache[key] = .missing(mtimeSec: bucketStamp.mtimeSec, mtimeNsec: bucketStamp.mtimeNsec)
-        }
+        storeGrokSubagent(key, .missing(mtimeSec: bucketStamp.mtimeSec, mtimeNsec: bucketStamp.mtimeNsec, expiresAt: now + missingTTL))
         return nil
+    }
+
+    private static func storeGrokSubagent(_ key: GrokSubagentKey, _ entry: GrokSubagentEntry) {
+        grokSubagents.withLock { if $0.count >= 256, $0[key] == nil { $0.removeAll(keepingCapacity: true) }; $0[key] = entry }
     }
 
     private static func grokSummaryTitle(in directory: URL) -> String? {

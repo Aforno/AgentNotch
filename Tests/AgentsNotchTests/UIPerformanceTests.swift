@@ -36,11 +36,11 @@ struct UIPerformanceTests {
     // MARK: - NotchPanelController pointer monitor policy, preference caching & hosting teardown
 
     @Test @MainActor func pointerMonitorPolicyRequiresEnabledSurfacePointerModeAndMultipleScreens() {
-        #expect(!NotchPanelController.shouldMonitorPointer(isSurfaceEnabled: true, displayPreference: .primary, screenCount: 2))
-        #expect(!NotchPanelController.shouldMonitorPointer(isSurfaceEnabled: true, displayPreference: .notch, screenCount: 2))
-        #expect(!NotchPanelController.shouldMonitorPointer(isSurfaceEnabled: true, displayPreference: .pointer, screenCount: 1))
-        #expect(!NotchPanelController.shouldMonitorPointer(isSurfaceEnabled: false, displayPreference: .pointer, screenCount: 2))
-        #expect(NotchPanelController.shouldMonitorPointer(isSurfaceEnabled: true, displayPreference: .pointer, screenCount: 2))
+        let monitors = NotchPanelController.shouldMonitorPointer
+        #expect(!monitors(true, true, true, .primary, 2) && !monitors(true, true, true, .notch, 2))
+        #expect(!monitors(true, true, true, .pointer, 1) && !monitors(false, true, true, .pointer, 2))
+        #expect(!monitors(true, false, false, .pointer, 2))
+        #expect(monitors(true, false, true, .pointer, 2))
     }
 
     @Test @MainActor func notchPanelTogglesPointerMonitorsAndHostingViewWithSurfaceState() throws {

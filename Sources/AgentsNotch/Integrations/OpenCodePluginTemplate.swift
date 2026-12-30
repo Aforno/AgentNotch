@@ -137,7 +137,7 @@ enum OpenCodePluginTemplate {
                 },
                 drain(socket) { flush(socket) },
                 data(_socket, chunk) {
-                  const bytes = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk)
+                  const bytes = new Uint8Array(chunk)
                   totalBytes += bytes.byteLength
                   if (totalBytes > maxPayloadBytes) { finish(null); return }
                   chunks.push(bytes)

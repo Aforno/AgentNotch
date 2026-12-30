@@ -294,4 +294,75 @@ struct IntegrationPerformanceTests {
         store.ingest(event)
         #expect(store.session("claude-code:wt1")?.projectName == checkout.repositoryName)
     }
+
+    @Test @MainActor func pointerMonitorsSurviveMovingFromNotchedDisplayToNonNotchedExternalAndBack() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        defaults.set(true, forKey: AppPreferences.Key.notchEnabled)
+        defaults.set(false, forKey: AppPreferences.Key.showVirtualNotch)
+        defaults.set(DisplayPreference.pointer.rawValue, forKey: AppPreferences.Key.displayPreference)
+
+        var pointerLocation = NSPoint(x: 400, y: 400)
+        var now: TimeInterval = 50.0
+        let macbook = DisplayGeometry(
+            screenFrame: CGRect(x: 0, y: 0, width: 1512, height: 982),
+            notchWidth: 180, notchHeight: 32, hasPhysicalNotch: true
+        )
+        let external = DisplayGeometry(
+            screenFrame: CGRect(x: 1512, y: 0, width: 2560, height: 1440),
+            notchWidth: 176, notchHeight: 30, hasPhysicalNotch: false
+        )
+        let runtime = AppRuntime()
+        let controller = NotchPanelController(
+            runtime: runtime, defaults: defaults, screenCountProvider: { 2 },
+            hasAnyPhysicalNotchProvider: { true },
+            geometryProvider: { _ in macbook.screenFrame.contains(pointerLocation) ? macbook : external },
+            mouseLocationProvider: { pointerLocation }, clockProvider: { now }
+        )
+        #expect(controller.hasHostingView && controller.hasPointerMonitors && !runtime.surfaceHidden)
+
+        // Move pointer to non-notched external display: hostingView detaches, but pointer monitors stay alive.
+        pointerLocation = NSPoint(x: 2000, y: 500)
+        now += NotchPanelController.pointerCheckInterval + 0.01
+        controller.handlePointerMoved()
+        #expect(!controller.hasHostingView && runtime.surfaceHidden)
+        #expect(controller.hasPointerMonitors)
+
+        // Move pointer back to notched MacBook display: notch reappears cleanly.
+        pointerLocation = NSPoint(x: 500, y: 500)
+        now += NotchPanelController.pointerCheckInterval + 0.01
+        controller.handlePointerMoved()
+        #expect(controller.hasHostingView && !runtime.surfaceHidden && controller.hasPointerMonitors)
+    }
+
+    @Test @MainActor func startupImmediateFlushIsPreservedAcrossAsyncHistoryLoad() async throws {
+        let dir = tempDir("imm-flush")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let history = SessionHistory(url: dir.appendingPathComponent("sessions.sqlite"))
+        let deadOrigin = AgentOrigin(processIdentifier: 999_999)
+        try history.save([AgentSession(event: AgentEvent(
+            sessionId: "codex:dead", provider: .codex, state: .running, activity: "Working",
+            timestamp: Date(timeIntervalSince1970: 100), origin: deadOrigin
+        ))])
+
+        // Very long debounce proves immediateFlushRequested was NOT dropped during mergeRestored.
+        let runtime = AppRuntime(
+            socketURL: dir.appendingPathComponent("agent.sock"), history: history,
+            installer: HookInstaller(home: dir, bundledRelay: nil), saveDebounce: .seconds(60)
+        )
+        runtime.start()
+        defer { runtime.stop() }
+        await runtime.waitForHistoryLoad()
+
+        // Wait briefly for the immediate background SQLite write without calling stop().
+        var persistedState: AgentState?
+        for _ in 0..<40 {
+            persistedState = try? history.load().sessions.first(where: { $0.id == "codex:dead" })?.state
+            if persistedState == .completed { break }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(persistedState == .completed)
+    }
 }
