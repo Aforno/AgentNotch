@@ -9,7 +9,10 @@ struct AgentDetailView: View {
     let onBack: () -> Void
     @AppStorage(AppPreferences.Key.privacyModeEnabled) private var isPrivate = false
 
-    private var parent: AgentSession? { runtime.store.session(session.parentSessionId) }
+    private var parent: AgentSession? {
+        session.parentSessionId.flatMap { runtime.store.session($0) }
+    }
+
     private var children: [AgentSession] {
         runtime.store.sessions.filter { $0.parentSessionId == session.id }.sorted { $0.updatedAt > $1.updatedAt }
     }
@@ -63,13 +66,15 @@ struct AgentDetailView: View {
     }
 
     @ViewBuilder private var details: some View {
+        let parentSession = parent
+        let childSessions = children
         if runtime.canAnswer(session), let reply = session.pendingReply {
             ReplyContent(reply: reply) { runtime.answer(session, $0) }.id(reply.id)
         }
-        if parent != nil || !children.isEmpty {
+        if parentSession != nil || !childSessions.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
-                if let parent { relative(parent, label: "Parent agent", symbol: "arrow.turn.up.left") }
-                ForEach(children) { relative($0, label: $0.role, symbol: "arrow.turn.down.right") }
+                if let parentSession { relative(parentSession, label: "Parent agent", symbol: "arrow.turn.up.left") }
+                ForEach(childSessions) { relative($0, label: $0.role, symbol: "arrow.turn.down.right") }
             }
             .card()
         }

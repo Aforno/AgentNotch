@@ -143,8 +143,14 @@ struct PresentationTests {
         #expect(!NotchPanelController.collectionBehavior(hideInFullscreen: true).contains(.fullScreenAuxiliary))
     }
 
-    @Test @MainActor func notchPanelInstallsHostingViewOnInit() {
-        let controller = NotchPanelController(runtime: AppRuntime())
+    @Test @MainActor func notchPanelInstallsHostingViewOnInit() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: AppPreferences.Key.notchEnabled)
+        defaults.set(true, forKey: AppPreferences.Key.showVirtualNotch)
+
+        let controller = NotchPanelController(runtime: AppRuntime(), defaults: defaults)
         #expect(controller.window?.contentView is NSHostingView<NotchRootView>)
     }
 

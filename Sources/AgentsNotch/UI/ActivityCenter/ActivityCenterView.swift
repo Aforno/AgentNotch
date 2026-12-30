@@ -1,5 +1,26 @@
 import SwiftUI
 
+/// Stable reference box for the detail view's reveal callback so `ActivityDetailPane`
+/// can conform to `Equatable` and skip re-rendering on every search keystroke.
+@MainActor
+private final class DetailRevealBridge {
+    var reveal: (String) -> Void = { _ in }
+}
+
+private struct ActivityDetailPane: View, Equatable {
+    let runtime: AppRuntime
+    let session: AgentSession
+    let bridge: DetailRevealBridge
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.runtime === rhs.runtime && lhs.session == rhs.session && lhs.bridge === rhs.bridge
+    }
+
+    var body: some View {
+        ActivityDetailView(runtime: runtime, session: session) { bridge.reveal($0) }
+    }
+}
+
 /// Browsable history: filters and a session list on the left, the selected session on the right.
 struct ActivityCenterView: View {
     let runtime: AppRuntime
@@ -15,6 +36,8 @@ struct ActivityCenterView: View {
     @State private var expanded = Set<String>()
     @State private var collapsedMatches = Set<String>()
     @State private var confirmsClear = false
+    @State private var cache = ActivityCenterCache()
+    @State private var detailBridge = DetailRevealBridge()
     @FocusState private var searchFocused: Bool
     /// Arrow keys, Return, and Delete act on the list only while it holds focus.
     @FocusState private var listFocused: Bool
@@ -26,21 +49,29 @@ struct ActivityCenterView: View {
                       project: projectFilter.nonEmpty, date: dateFilter)
     }
 
-    private var rows: ActivityRows {
-        ActivityRows(store.userGroups, query: query, grouped: grouped, expanded: expanded, collapsedMatches: collapsedMatches)
-    }
-
     var body: some View {
-        let list = rows
-        VStack(spacing: 0) {
-            header
+        let currentQuery = query
+        let rawGroups = store.groups
+        let snapshot = cache.snapshot(
+            for: rawGroups,
+            query: currentQuery,
+            grouped: grouped,
+            expanded: expanded,
+            collapsedMatches: collapsedMatches
+        )
+        let list = snapshot.rows
+        detailBridge.reveal = reveal
+
+        return VStack(spacing: 0) {
+            header(snapshot)
             Hairline()
             HStack(spacing: 0) {
-                sidebar(list).frame(minWidth: 280, idealWidth: 320, maxWidth: 420)
+                sidebar(snapshot, query: currentQuery).frame(minWidth: 280, idealWidth: 320, maxWidth: 420)
                 Rectangle().fill(Palette.hairline).frame(width: 0.6)
                 Group {
-                    if let session = list.sessions.first(where: { $0.id == selection }) {
-                        ActivityDetailView(runtime: runtime, session: session) { reveal($0) }
+                    if let session = selection.flatMap({ snapshot.sessionByID[$0] }) {
+                        ActivityDetailPane(runtime: runtime, session: session, bridge: detailBridge)
+                            .equatable()
                             .id(session.id)
                     } else {
                         Text("Select a session").font(Fonts.title).foregroundStyle(Palette.secondaryText)
@@ -60,30 +91,33 @@ struct ActivityCenterView: View {
             searchFocused = searchOnOpen
             revealRequested()
         }
-        .onChange(of: projects.map(\.key), initial: true) { _, keys in
+        .onChange(of: snapshot.projectKeys, initial: true) { _, keys in
             if !projectFilter.isEmpty, !keys.contains(projectFilter) { projectFilter = "" }
         }
-        .onChange(of: query) {
-            collapsedMatches.removeAll()
-            selection = rows.preferredSelection(keeping: selection)
+        .onChange(of: currentQuery) {
+            let hadCollapsed = !collapsedMatches.isEmpty
+            if hadCollapsed { collapsedMatches.removeAll() }
+            let updated = hadCollapsed
+                ? cache.snapshot(for: store.groups, query: currentQuery, grouped: grouped, expanded: expanded, collapsedMatches: [])
+                : snapshot
+            selection = updated.rows.preferredSelection(keeping: selection)
         }
-        .onChange(of: list.sessions.map(\.id), initial: true) { _, ids in
-            if !ids.contains(where: { $0 == selection }) { selection = rows.preferredSelection(keeping: selection) }
+        .onChange(of: snapshot.sessionIDs, initial: true) { _, ids in
+            if !ids.contains(where: { $0 == selection }) { selection = list.preferredSelection(keeping: selection) }
         }
         .onChange(of: runtime.requestedSession) { revealRequested() }
         .onChange(of: runtime.searchRequest) { searchFocused = true }
     }
 
-    private var header: some View {
-        let context = store.userGroups.flatMap { group in group.members.filter { query.matchesContext($0, in: group) } }
-        return HStack(spacing: 12) {
+    private func header(_ snapshot: ActivitySnapshot) -> some View {
+        HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 1) {
                 Text("Activity").font(Fonts.display)
-                Text("\(store.visibleSessions.count) sessions on this Mac").font(Fonts.footnote).foregroundStyle(Palette.secondaryText)
+                Text("\(snapshot.visibleSessionCount) sessions on this Mac").font(Fonts.footnote).foregroundStyle(Palette.secondaryText)
             }
             Spacer()
-            metric(.active, count: context.count(where: \.isActive), color: Palette.active)
-            metric(.attention, count: context.count { $0.state == .waitingForUser }, color: Palette.attention)
+            metric(.active, count: snapshot.activeCount, color: Palette.active)
+            metric(.attention, count: snapshot.attentionCount, color: Palette.attention)
             Menu {
                 Toggle("Group by project", isOn: $grouped)
                 Button("Clear Finished History…", role: .destructive) { confirmsClear = true }
@@ -115,12 +149,13 @@ struct ActivityCenterView: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func sidebar(_ list: ActivityRows) -> some View {
-        VStack(spacing: 0) {
+    private func sidebar(_ snapshot: ActivitySnapshot, query currentQuery: ActivityQuery) -> some View {
+        let list = snapshot.rows
+        return VStack(spacing: 0) {
             HStack(spacing: 7) {
                 Image(systemName: "magnifyingglass").foregroundStyle(Palette.tertiaryText)
                 TextField("Search sessions", text: $search).textFieldStyle(.plain).focused($searchFocused)
-                filterMenu
+                filterMenu(projects: snapshot.projects, isFiltered: currentQuery.isFiltered)
             }
             .font(Fonts.bodyEmphasis)
             .padding(.horizontal, 9)
@@ -139,12 +174,12 @@ struct ActivityCenterView: View {
                                     .padding(EdgeInsets(top: 8, leading: 10, bottom: 4, trailing: 10))
                                 ForEach(section.groups) { group in
                                     let open = list.expanded.contains(group.id)
-                                    row(group.root, isExpanded: group.members.count > 1 ? open : nil)
-                                    if open { ForEach(group.members.dropFirst()) { row($0) } }
+                                    row(group.root, isFiltered: currentQuery.isFiltered, isExpanded: group.members.count > 1 ? open : nil)
+                                    if open { ForEach(group.members.dropFirst()) { row($0, isFiltered: currentQuery.isFiltered) } }
                                 }
                             }
                         } else {
-                            ForEach(list.sessions) { row($0) }
+                            ForEach(list.sessions) { row($0, isFiltered: currentQuery.isFiltered) }
                         }
                     }
                     .padding(8)
@@ -157,17 +192,17 @@ struct ActivityCenterView: View {
             .focused($listFocused)
             .focusEffectDisabled()
             .onMoveCommand { direction in
-                guard listFocused, !list.sessions.isEmpty, direction == .up || direction == .down else { return }
-                let ids = list.sessions.map(\.id)
+                guard listFocused, !snapshot.sessionIDs.isEmpty, direction == .up || direction == .down else { return }
+                let ids = snapshot.sessionIDs
                 let index = selection.flatMap(ids.firstIndex) ?? -1
                 selection = ids[min(max(index + (direction == .down ? 1 : -1), 0), ids.count - 1)]
             }
             .onDeleteCommand {
-                guard listFocused, let session = list.sessions.first(where: { $0.id == selection }), !session.isActive else { return }
+                guard listFocused, let session = selection.flatMap({ snapshot.sessionByID[$0] }), !session.isActive else { return }
                 store.update { $0.removeAll { $0.id == session.id } }
             }
             .onKeyPress(.return) {
-                guard listFocused, let session = list.sessions.first(where: { $0.id == selection }),
+                guard listFocused, let session = selection.flatMap({ snapshot.sessionByID[$0] }),
                       let destination = OpenDestination.all(for: session).first else { return .ignored }
                 destination.open()
                 return .handled
@@ -178,7 +213,7 @@ struct ActivityCenterView: View {
         }
     }
 
-    private var filterMenu: some View {
+    private func filterMenu(projects: [ActivityProjectOption], isFiltered: Bool) -> some View {
         Menu {
             Picker("Provider", selection: $providerFilter) {
                 Text("All providers").tag("")
@@ -189,18 +224,18 @@ struct ActivityCenterView: View {
             }
             Picker("Project", selection: $projectFilter) {
                 Text("All projects").tag("")
-                ForEach(projects, id: \.key) { Text($0.title).tag($0.key) }
+                ForEach(projects) { Text($0.title).tag($0.key) }
             }
             Picker("Date", selection: $dateFilter) {
                 ForEach(DateFilter.allCases) { Text($0.title).tag($0) }
             }
-            if query.isFiltered {
+            if isFiltered {
                 Divider()
                 Button("Clear Filters") { clearFilters() }
             }
         } label: {
             Image(systemName: "line.3.horizontal.decrease")
-                .foregroundStyle(query.isFiltered ? Palette.active : Palette.tertiaryText)
+                .foregroundStyle(isFiltered ? Palette.active : Palette.tertiaryText)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -208,22 +243,11 @@ struct ActivityCenterView: View {
         .accessibilityLabel("Filter sessions")
     }
 
-    /// Every project in history; same-named projects are told apart by path.
-    private var projects: [(key: String, title: String)] {
-        let roots = Dictionary(store.userGroups.map { (ActivityQuery.projectKey($0.root), $0.root) }) { first, _ in first }
-        let titles = roots.mapValues(ActivityQuery.projectTitle)
-        let counts = Dictionary(titles.values.map { ($0, 1) }, uniquingKeysWith: +)
-        return titles.map { key, title in
-            (key, counts[title, default: 0] > 1 ? "\(title) — \((key as NSString).abbreviatingWithTildeInPath)" : title)
-        }
-        .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
-    }
-
-    private func row(_ session: AgentSession, isExpanded: Bool? = nil) -> some View {
+    private func row(_ session: AgentSession, isFiltered: Bool, isExpanded: Bool? = nil) -> some View {
         HStack(spacing: 2) {
             if let isExpanded {
                 Button {
-                    if query.isFiltered { collapsedMatches.formSymmetricDifference([session.id]) }
+                    if isFiltered { collapsedMatches.formSymmetricDifference([session.id]) }
                     else { expanded.formSymmetricDifference([session.id]) }
                 } label: {
                     Image(systemName: isExpanded ? "chevron.down" : "chevron.right").font(Fonts.glyph)
@@ -285,12 +309,13 @@ private struct ActivityRow: View {
     @State private var hovering = false
 
     var body: some View {
+        let title = session.displayTitle
         HStack(spacing: 10) {
             ProviderIcon(provider: session.provider, size: 18)
             VStack(alignment: .leading, spacing: 2) {
-                Text(session.displayTitle).font(Fonts.bodyEmphasis)
+                Text(title).font(Fonts.bodyEmphasis)
                 // The project only when the title did not already fall back to it.
-                Text([session.projectName == session.displayTitle ? nil : session.projectName, session.activity]
+                Text([session.projectName == title ? nil : session.projectName, session.activity]
                     .compactMap(\.self).joined(separator: " · "))
                     .font(Fonts.footnote)
                     .foregroundStyle(Palette.secondaryText)
@@ -308,6 +333,6 @@ private struct ActivityRow: View {
                     in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
-        .help(session.displayTitle)
+        .help(title)
     }
 }

@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import SwiftUI
 
 /// The borderless panel pinned over the notch. SwiftUI animates the island;
@@ -6,14 +7,51 @@ import SwiftUI
 @MainActor
 final class NotchPanelController: NSWindowController {
     private let runtime: AppRuntime
+    private let defaults: UserDefaults
+    private let screenCountProvider: () -> Int
+    private let geometryProvider: (DisplayPreference) -> DisplayGeometry
+    private let mouseLocationProvider: () -> NSPoint
+    private let clockProvider: () -> TimeInterval
     private let display = DisplayModel()
     private var hostingView: NSHostingView<NotchRootView>?
     private var currentSize = CGSize(width: DisplayGeometry.fallback.notchWidth, height: DisplayGeometry.fallback.notchHeight)
 
+    private(set) var cachedDisplayPreference: DisplayPreference
+    private var cachedNotchEnabled: Bool
+    private var cachedShowVirtualNotch: Bool
+    private var cachedHideInFullscreen: Bool
+
+    private nonisolated(unsafe) var globalMouseMonitor: Any?
+    private nonisolated(unsafe) var localMouseMonitor: Any?
+    private nonisolated(unsafe) var notificationObservers: [NSObjectProtocol] = []
+
+    private var lastPointerCheckTime: TimeInterval?
+    private nonisolated(unsafe) var trailingPointerCheck: DispatchWorkItem?
+    static let pointerCheckInterval: TimeInterval = 0.05
+
     private var geometry: DisplayGeometry { display.geometry }
 
-    init(runtime: AppRuntime) {
+    init(
+        runtime: AppRuntime,
+        defaults: UserDefaults = .standard,
+        screenCountProvider: @escaping () -> Int = { NSScreen.screens.count },
+        geometryProvider: @escaping (DisplayPreference) -> DisplayGeometry = { preference in
+            DisplayResolver.preferredScreen(for: preference).map(DisplayGeometry.detect) ?? .fallback
+        },
+        mouseLocationProvider: @escaping () -> NSPoint = { NSEvent.mouseLocation },
+        clockProvider: @escaping () -> TimeInterval = { CACurrentMediaTime() }
+    ) {
         self.runtime = runtime
+        self.defaults = defaults
+        self.screenCountProvider = screenCountProvider
+        self.geometryProvider = geometryProvider
+        self.mouseLocationProvider = mouseLocationProvider
+        self.clockProvider = clockProvider
+        cachedDisplayPreference = DisplayPreference.current(in: defaults)
+        cachedNotchEnabled = defaults.bool(forKey: AppPreferences.Key.notchEnabled)
+        cachedShowVirtualNotch = defaults.bool(forKey: AppPreferences.Key.showVirtualNotch)
+        cachedHideInFullscreen = defaults.bool(forKey: AppPreferences.Key.hideInFullscreen)
+
         let panel = NotchPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
         panel.backgroundColor = .clear
@@ -25,29 +63,54 @@ final class NotchPanelController: NSWindowController {
         panel.isReleasedWhenClosed = false
         panel.isMovable = false
         panel.becomesKeyOnlyIfNeeded = true
-        panel.collectionBehavior = Self.collectionBehavior(hideInFullscreen: UserDefaults.standard.bool(forKey: AppPreferences.Key.hideInFullscreen))
+        panel.collectionBehavior = Self.collectionBehavior(hideInFullscreen: cachedHideInFullscreen)
         super.init(window: panel)
-        // The panel lives as long as the app, so these never need removing.
-        NotificationCenter.default.addObserver(
+
+        let screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
         ) { [weak self] _ in MainActor.assumeIsolated { self?.refresh() } }
-        // The global monitor does not see moves over our own windows.
-        NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in
-            MainActor.assumeIsolated { self?.followPointer() }
-        }
-        NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { [weak self] event in
-            MainActor.assumeIsolated { self?.followPointer() }
-            return event
-        }
+        let defaultsObserver = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification, object: defaults, queue: .main
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.preferencesDidChange() } }
+        notificationObservers = [screenObserver, defaultsObserver]
+
         refresh()
     }
 
     @available(*, unavailable)
     required init?(coder _: NSCoder) { nil }
 
+    deinit {
+        trailingPointerCheck?.cancel()
+        for observer in notificationObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        let monitors = [globalMouseMonitor, localMouseMonitor].compactMap { $0 }
+        guard !monitors.isEmpty else { return }
+        if Thread.isMainThread {
+            for monitor in monitors { NSEvent.removeMonitor(monitor) }
+        } else {
+            let box = UncheckedMonitorBox(monitors: monitors)
+            DispatchQueue.main.async {
+                for monitor in box.monitors { NSEvent.removeMonitor(monitor) }
+            }
+        }
+    }
+
     var isSurfaceEnabled: Bool {
-        UserDefaults.standard.bool(forKey: AppPreferences.Key.notchEnabled)
-            && (geometry.hasPhysicalNotch || UserDefaults.standard.bool(forKey: AppPreferences.Key.showVirtualNotch))
+        cachedNotchEnabled && (geometry.hasPhysicalNotch || cachedShowVirtualNotch)
+    }
+
+    var hasPointerMonitors: Bool {
+        globalMouseMonitor != nil || localMouseMonitor != nil
+    }
+
+    var hasHostingView: Bool {
+        hostingView != nil
+    }
+
+    static func shouldMonitorPointer(isSurfaceEnabled: Bool, displayPreference: DisplayPreference, screenCount: Int) -> Bool {
+        isSurfaceEnabled && displayPreference == .pointer && screenCount > 1
     }
 
     func show() {
@@ -55,34 +118,130 @@ final class NotchPanelController: NSWindowController {
         window?.orderFrontRegardless()
     }
 
-    private func followPointer() {
-        guard DisplayPreference.current == .pointer, !geometry.screenFrame.contains(NSEvent.mouseLocation) else { return }
+    private func reloadPreferences() -> Bool {
+        let displayPreference = DisplayPreference.current(in: defaults)
+        let notchEnabled = defaults.bool(forKey: AppPreferences.Key.notchEnabled)
+        let showVirtualNotch = defaults.bool(forKey: AppPreferences.Key.showVirtualNotch)
+        let hideInFullscreen = defaults.bool(forKey: AppPreferences.Key.hideInFullscreen)
+        let changed = displayPreference != cachedDisplayPreference
+            || notchEnabled != cachedNotchEnabled
+            || showVirtualNotch != cachedShowVirtualNotch
+            || hideInFullscreen != cachedHideInFullscreen
+        cachedDisplayPreference = displayPreference
+        cachedNotchEnabled = notchEnabled
+        cachedShowVirtualNotch = showVirtualNotch
+        cachedHideInFullscreen = hideInFullscreen
+        return changed
+    }
+
+    private func preferencesDidChange() {
+        guard reloadPreferences() else { return }
         refresh()
+    }
+
+    /// Checks whether the pointer left the active display, coalescing high-rate mouse moves
+    /// so rapid pointer bursts never spam screen lookups while still catching fast monitor switches.
+    func handlePointerMoved() {
+        guard cachedDisplayPreference == .pointer else { return }
+        let now = clockProvider()
+        if let lastCheck = lastPointerCheckTime {
+            let elapsed = now - lastCheck
+            if elapsed < Self.pointerCheckInterval {
+                scheduleTrailingPointerCheck(after: Self.pointerCheckInterval - elapsed)
+                return
+            }
+        }
+        trailingPointerCheck?.cancel()
+        trailingPointerCheck = nil
+        lastPointerCheckTime = now
+        followPointerNow()
+    }
+
+    private func scheduleTrailingPointerCheck(after delay: TimeInterval) {
+        guard trailingPointerCheck == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.trailingPointerCheck = nil
+                guard self.cachedDisplayPreference == .pointer else { return }
+                self.lastPointerCheckTime = self.clockProvider()
+                self.followPointerNow()
+            }
+        }
+        trailingPointerCheck = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.001, delay), execute: work)
+    }
+
+    private func followPointerNow() {
+        guard cachedDisplayPreference == .pointer, !geometry.screenFrame.contains(mouseLocationProvider()) else { return }
+        refresh()
+    }
+
+    private func updatePointerMonitors() {
+        let shouldMonitor = Self.shouldMonitorPointer(
+            isSurfaceEnabled: isSurfaceEnabled,
+            displayPreference: cachedDisplayPreference,
+            screenCount: screenCountProvider()
+        )
+        if shouldMonitor {
+            guard globalMouseMonitor == nil, localMouseMonitor == nil else { return }
+            // The global monitor does not see moves over our own windows.
+            globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in
+                MainActor.assumeIsolated { self?.handlePointerMoved() }
+            }
+            localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { [weak self] event in
+                MainActor.assumeIsolated { self?.handlePointerMoved() }
+                return event
+            }
+        } else {
+            trailingPointerCheck?.cancel()
+            trailingPointerCheck = nil
+            lastPointerCheckTime = nil
+            if let globalMouseMonitor {
+                NSEvent.removeMonitor(globalMouseMonitor)
+                self.globalMouseMonitor = nil
+            }
+            if let localMouseMonitor {
+                NSEvent.removeMonitor(localMouseMonitor)
+                self.localMouseMonitor = nil
+            }
+        }
     }
 
     /// Re-reads the display and preferences; updates the shared display model
     /// in place so switching monitors preserves notch presentation state.
     func refresh() {
-        let hideInFullscreen = UserDefaults.standard.bool(forKey: AppPreferences.Key.hideInFullscreen)
-        window?.collectionBehavior = Self.collectionBehavior(hideInFullscreen: hideInFullscreen)
-        let updated = DisplayResolver.preferredScreen().map(DisplayGeometry.detect) ?? .fallback
+        _ = reloadPreferences()
+        window?.collectionBehavior = Self.collectionBehavior(hideInFullscreen: cachedHideInFullscreen)
+        let updated = geometryProvider(cachedDisplayPreference)
         let geometryChanged = updated != display.geometry
         if geometryChanged { display.geometry = updated }
-        if hostingView == nil {
-            let host = NSHostingView(rootView: NotchRootView(runtime: runtime, display: display) { [weak self] size in
-                // Resize outside SwiftUI's layout pass; resizing inside it re-enters NSHostingView.
-                DispatchQueue.main.async { self?.resize(to: size) }
-            })
-            host.safeAreaRegions = []
-            host.sizingOptions = []
-            hostingView = host
-            window?.contentView = host
-            resize(to: CGSize(width: updated.notchWidth, height: updated.notchHeight))
-        } else if geometryChanged {
-            resize(to: currentSize)
+
+        let enabled = isSurfaceEnabled
+        runtime.surfaceHidden = !enabled
+        if enabled {
+            if hostingView == nil {
+                let host = NSHostingView(rootView: NotchRootView(runtime: runtime, display: display) { [weak self] size in
+                    // Resize outside SwiftUI's layout pass; resizing inside it re-enters NSHostingView.
+                    DispatchQueue.main.async { self?.resize(to: size) }
+                })
+                host.safeAreaRegions = []
+                host.sizingOptions = []
+                hostingView = host
+                window?.contentView = host
+                resize(to: CGSize(width: updated.notchWidth, height: updated.notchHeight))
+            } else if geometryChanged {
+                resize(to: currentSize)
+            }
+            window?.orderFrontRegardless()
+        } else {
+            window?.orderOut(nil)
+            if hostingView != nil {
+                window?.contentView = nil
+                hostingView = nil
+            }
         }
-        runtime.surfaceHidden = !isSurfaceEnabled
-        if isSurfaceEnabled { window?.orderFrontRegardless() } else { window?.orderOut(nil) }
+        updatePointerMonitors()
     }
 
     static func collectionBehavior(hideInFullscreen: Bool) -> NSWindow.CollectionBehavior {
@@ -99,6 +258,10 @@ final class NotchPanelController: NSWindowController {
         guard window?.frame != frame else { return }
         window?.setFrame(frame, display: false)
     }
+}
+
+private struct UncheckedMonitorBox: @unchecked Sendable {
+    let monitors: [Any]
 }
 
 final class NotchPanel: NSPanel {

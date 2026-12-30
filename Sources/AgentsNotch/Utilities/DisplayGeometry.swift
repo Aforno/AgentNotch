@@ -60,7 +60,11 @@ enum DisplayPreference: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 
     static var current: Self {
-        Self(rawValue: UserDefaults.standard.string(forKey: AppPreferences.Key.displayPreference) ?? "") ?? .primary
+        current(in: .standard)
+    }
+
+    static func current(in defaults: UserDefaults) -> Self {
+        Self(rawValue: defaults.string(forKey: AppPreferences.Key.displayPreference) ?? "") ?? .primary
     }
 
     var title: String {
@@ -73,17 +77,20 @@ enum DisplayPreference: String, CaseIterable, Identifiable {
 }
 
 enum DisplayResolver {
-    static func preferredScreen() -> NSScreen? {
-        switch DisplayPreference.current {
+    static func preferredScreen(
+        for preference: DisplayPreference = .current,
+        screens: [NSScreen] = NSScreen.screens,
+        mouseLocation: NSPoint = NSEvent.mouseLocation
+    ) -> NSScreen? {
+        switch preference {
         case .pointer:
-            let location = NSEvent.mouseLocation
-            return NSScreen.screens.first { $0.frame.contains(location) } ?? NSScreen.main
+            return screens.first { $0.frame.contains(mouseLocation) } ?? NSScreen.main
         case .notch:
-            return NSScreen.screens.first { DisplayGeometry.detect(on: $0).hasPhysicalNotch }
-                ?? NSScreen.screens.first
+            return screens.first { DisplayGeometry.detect(on: $0).hasPhysicalNotch }
+                ?? screens.first
                 ?? NSScreen.main
         case .primary:
-            return NSScreen.screens.first ?? NSScreen.main
+            return screens.first ?? NSScreen.main
         }
     }
 }
