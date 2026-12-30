@@ -2,6 +2,9 @@ import AppKit
 
 /// Where "Open" can take the user for a session, best first.
 enum OpenDestination: Hashable, Identifiable {
+    // NSAppleScript work off the main thread must be serialized, in click order.
+    private static let terminalQueue = DispatchQueue(label: "agentnotch.terminal-focus", qos: .userInitiated)
+
     case codexThread(URL)
     case session(URL)
     case application(AgentOrigin)
@@ -48,12 +51,16 @@ enum OpenDestination: Hashable, Identifiable {
         case let .application(origin):
             Self.activate(origin)
         case let .terminal(origin):
-            Self.focusPane(origin)
-            if let url = Self.iTermRevealURL(origin), NSWorkspace.shared.open(url) { return }
-            if let script = Self.terminalFocusScript(origin), NSAppleScript(source: script)?.executeAndReturnError(nil) != nil {
-                return
+            Self.terminalQueue.async {
+                Self.focusPane(origin)
+                if let script = Self.terminalFocusScript(origin),
+                   NSAppleScript(source: script)?.executeAndReturnError(nil) != nil { return }
+                // Finish any fallback activation before the next request can select its tab.
+                DispatchQueue.main.sync {
+                    if let url = Self.iTermRevealURL(origin), NSWorkspace.shared.open(url) { return }
+                    Self.activate(origin)
+                }
             }
-            Self.activate(origin)
         case let .folder(path):
             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
         }
@@ -121,7 +128,11 @@ enum OpenDestination: Hashable, Identifiable {
         process.arguments = command.arguments
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
-        try? process.run()
+        let finished = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in finished.signal() }
+        do { try process.run() } catch { return }
+        // A stalled terminal CLI should not hold the queue indefinitely.
+        if finished.wait(timeout: .now() + 2) == .timedOut, process.isRunning { process.terminate() }
     }
 
     private static func resolveExecutable(_ name: String) -> URL? {

@@ -25,9 +25,14 @@ final class Integrations {
         case failed(String)
     }
 
+    /// Minimum interval between `.connected(lastEvent:)` timestamp updates while already connected.
+    static let connectedUpdateInterval: TimeInterval = 20
+
     private(set) var status: [AgentProvider: Status] = [:]
     private(set) var busy: Set<AgentProvider> = []
     private(set) var testResults: [AgentProvider: TestResult] = [:]
+    /// Cached providers whose config directories exist on this Mac, refreshed off `@MainActor`.
+    private(set) var detected: [AgentProvider] = []
     /// The latest hook each provider sent that Agent Notch could not read. Memory only:
     /// payloads can hold prompt text, so they are never written to disk.
     private(set) var unrecognized: [AgentProvider: UnrecognizedHook] = [:]
@@ -43,18 +48,38 @@ final class Integrations {
 
     /// Providers whose config directories exist on this Mac and are not yet installed.
     var detectedUninstalled: [AgentProvider] {
-        installer.detectedProviders().filter { !status(of: $0).isInstalled }
+        detected.filter { !status(of: $0).isInstalled }
+    }
+
+    /// Scans provider config directories off `@MainActor` and updates `detected` only if changed.
+    func refreshDetected() async {
+        let installer = self.installer
+        let found = await Task.detached(priority: .utility) {
+            installer.detectedProviders()
+        }.value
+        if detected != found { detected = found }
     }
 
     /// Promotes an installed provider to connected once a real event arrives. A clean read of
     /// an event whose payload was unreadable before clears that report; unknown events stay.
-    func noteEvent(from provider: AgentProvider, hook: HookEventName?) {
+    /// Once already connected, timestamp updates are throttled to avoid per-hook observation churn.
+    func noteEvent(from provider: AgentProvider, hook: HookEventName?, now: Date = Date()) {
+        var clearedUnrecognized = false
         if let hook, let report = unrecognized[provider], report.problem == .unreadablePayload,
            report.event.flatMap(HookEventName.init(alias:)) == hook {
             unrecognized[provider] = nil
+            clearedUnrecognized = true
         }
-        guard status(of: provider).isInstalled else { return }
-        status[provider] = .connected(lastEvent: Date())
+        switch status(of: provider) {
+        case .notInstalled, .failed:
+            return
+        case .awaitingEvent:
+            status[provider] = .connected(lastEvent: now)
+        case let .connected(lastEvent):
+            if clearedUnrecognized || now.timeIntervalSince(lastEvent) >= Self.connectedUpdateInterval {
+                status[provider] = .connected(lastEvent: now)
+            }
+        }
     }
 
     /// Records the latest unreadable hook for the provider's Settings row. Reports from before
@@ -67,8 +92,23 @@ final class Integrations {
 
     /// Rewrites installed hooks for the current relay and answer mode.
     func refreshAll(answering: Bool) async {
+        await refreshDetected()
+        var relayError: Error?
+        if !detected.isEmpty {
+            do { try await installer.prepareRelay() }
+            catch { relayError = error }
+        }
         for provider in AgentProvider.allCases {
-            await run(provider) { try await $0.refresh(provider, answering: answering) }
+            await run(provider) { installer in
+                if let relayError {
+                    let installed = try await Task.detached(priority: .utility) {
+                        try installer.isInstalled(provider)
+                    }.value
+                    if installed { throw relayError }
+                    return false
+                }
+                return try await installer.refresh(provider, answering: answering, syncRelay: false)
+            }
         }
     }
 
@@ -78,10 +118,12 @@ final class Integrations {
         if await run(provider, { try await $0.install(provider, answering: answering); return true }) {
             clearUnrecognized(provider)
         }
+        await refreshDetected()
     }
 
     /// Installs every detected provider that is not yet installed.
     func installDetected(answering: Bool) async {
+        if detected.isEmpty { await refreshDetected() }
         for provider in detectedUninstalled {
             await install(provider, answering: answering)
         }
@@ -93,6 +135,7 @@ final class Integrations {
         if await run(provider, { try await $0.uninstall(provider); return false }) {
             clearUnrecognized(provider)
         }
+        await refreshDetected()
     }
 
     /// Checks the installed relay without counting the probe as a provider event.

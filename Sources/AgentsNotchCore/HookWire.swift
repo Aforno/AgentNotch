@@ -74,19 +74,103 @@ public enum HookSocket {
         }
     }
 
-    /// Sends `request` as one JSON line and returns everything the app writes
+    /// Sends `request` using compact v2 binary framing and returns everything the app writes
     /// back before closing, or nil when it is unreachable or silent past `timeout`.
     /// The connection stays open both ways, so closing it tells the app the relay left.
     public static func send(_ request: HookRequest, to url: URL = defaultURL, timeout: Int) -> Data? {
-        guard let body = try? JSONEncoder().encode(request), let fd = try? connect(to: url) else { return nil }
+        guard let frame = encodeRequest(request), let fd = try? connect(to: url) else { return nil }
         defer { close(fd) }
         setTimeout(fd, SO_RCVTIMEO, seconds: timeout)
-        guard writeAll(body + [newline], to: fd) else { return nil }
+        guard writeAll(frame, to: fd) else { return nil }
         return read(from: fd, limit: maximumResponseBytes)
     }
 
-    /// Terminates the request line. JSONEncoder escapes newlines inside strings.
+    /// Leading magic byte for v2 binary framing:
+    /// `[0x02][4B BE headerLen][4B BE payloadLen][header JSON][raw payload]`.
+    public static let v2Magic: UInt8 = 0x02
+    public static let maximumHeaderBytes = 65_536
+
+    /// Terminates legacy NDJSON request lines. JSONEncoder escapes newlines inside strings.
     public static let newline = UInt8(ascii: "\n")
+
+    private struct FrameHeader: Codable, Sendable {
+        var provider: String?
+        var event: String?
+        var answer: Bool
+        var parentPID: Int32
+        var environment: [String: String]
+
+        init(provider: String?, event: String?, answer: Bool, parentPID: Int32, environment: [String: String]) {
+            self.provider = provider
+            self.event = event
+            self.answer = answer
+            self.parentPID = parentPID
+            self.environment = environment
+        }
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            provider = try values.decodeIfPresent(String.self, forKey: .provider)
+            event = try values.decodeIfPresent(String.self, forKey: .event)
+            answer = try values.decodeIfPresent(Bool.self, forKey: .answer) ?? false
+            parentPID = try values.decodeIfPresent(Int32.self, forKey: .parentPID) ?? 0
+            environment = try values.decodeIfPresent([String: String].self, forKey: .environment) ?? [:]
+        }
+    }
+
+    /// Encodes `request` into a v2 binary frame (no base64 payload encoding).
+    public static func encodeRequest(_ request: HookRequest) -> Data? {
+        guard request.payload.count <= HookRequest.maximumPayloadBytes else { return nil }
+        let header = FrameHeader(
+            provider: request.provider,
+            event: request.event,
+            answer: request.answer,
+            parentPID: request.parentPID,
+            environment: request.environment
+        )
+        guard let headerData = try? JSONEncoder().encode(header), headerData.count <= maximumHeaderBytes else { return nil }
+        var frame = Data(capacity: 9 + headerData.count + request.payload.count)
+        frame.append(v2Magic)
+        appendBigEndian(UInt32(headerData.count), to: &frame)
+        appendBigEndian(UInt32(request.payload.count), to: &frame)
+        frame.append(headerData)
+        frame.append(request.payload)
+        return frame
+    }
+
+    /// Reads either a v2 binary frame (leading `0x02`) or a legacy NDJSON request line.
+    public static func readRequest(from fd: Int32) -> HookRequest? {
+        var first: UInt8 = 0
+        guard readExact(into: &first, count: 1, from: fd) else { return nil }
+        if first == v2Magic {
+            var lengths = [UInt8](repeating: 0, count: 8)
+            guard lengths.withUnsafeMutableBytes({ buf in
+                guard let base = buf.baseAddress else { return false }
+                return readExact(into: base, count: 8, from: fd)
+            }) else { return nil }
+            let headerLength = Int(readBigEndianUInt32(lengths, offset: 0))
+            let payloadLength = Int(readBigEndianUInt32(lengths, offset: 4))
+            guard headerLength > 0, headerLength <= maximumHeaderBytes,
+                  payloadLength <= HookRequest.maximumPayloadBytes,
+                  let headerData = readExactData(count: headerLength, from: fd),
+                  let payloadData = readExactData(count: payloadLength, from: fd),
+                  let header = try? JSONDecoder().decode(FrameHeader.self, from: headerData)
+            else { return nil }
+            return HookRequest(
+                provider: header.provider,
+                event: header.event,
+                answer: header.answer,
+                parentPID: header.parentPID,
+                environment: header.environment,
+                payload: payloadData
+            )
+        }
+        guard first != newline else { return nil }
+        guard let body = read(from: fd, limit: HookRequest.maximumPayloadBytes * 2, through: newline, prefix: Data([first])),
+              let request = try? JSONDecoder().decode(HookRequest.self, from: body)
+        else { return nil }
+        return request
+    }
 
     public static func connect(to url: URL) throws -> Int32 {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
@@ -147,7 +231,7 @@ public enum HookSocket {
             do {
                 guard try withAddress(url.path, { bind(fd, $0, $1) }) == 0 else { throw Failure.system("bind", errno) }
                 var info = stat()
-                guard lstat(url.path, &info) == 0, chmod(url.path, 0o600) == 0, Darwin.listen(fd, 16) == 0 else {
+                guard lstat(url.path, &info) == 0, chmod(url.path, 0o600) == 0, Darwin.listen(fd, SOMAXCONN) == 0 else {
                     throw Failure.system("listen", errno)
                 }
                 return Listener(descriptor: fd, lock: lock, url: url, inode: info.st_ino)
@@ -163,11 +247,13 @@ public enum HookSocket {
 
     /// Reads until EOF, or until the data ends with `delimiter` when one is given.
     /// Nil on error, timeout, a missing delimiter, or past `limit` bytes.
-    public static func read(from fd: Int32, limit: Int, through delimiter: UInt8? = nil) -> Data? {
-        var data = Data()
+    public static func read(from fd: Int32, limit: Int, through delimiter: UInt8? = nil, prefix: Data = Data()) -> Data? {
+        guard prefix.count <= limit else { return nil }
+        var data = prefix
         var buffer = [UInt8](repeating: 0, count: 65_536)
         while true {
             let count = Darwin.read(fd, &buffer, buffer.count)
+            if count < 0, errno == EINTR { continue }
             if count == 0 { return delimiter == nil ? data : nil }
             guard count > 0, data.count + count <= limit else { return nil }
             data.append(buffer, count: count)
@@ -182,11 +268,45 @@ public enum HookSocket {
             while offset < bytes.count {
                 guard let base = bytes.baseAddress else { return false }
                 let written = write(fd, base + offset, bytes.count - offset)
+                if written < 0, errno == EINTR { continue }
                 guard written > 0 else { return false }
                 offset += written
             }
             return true
         }
+    }
+
+    private static func readExact(into buffer: UnsafeMutableRawPointer, count: Int, from fd: Int32) -> Bool {
+        var offset = 0
+        while offset < count {
+            let n = Darwin.read(fd, buffer + offset, count - offset)
+            if n < 0, errno == EINTR { continue }
+            guard n > 0 else { return false }
+            offset += n
+        }
+        return true
+    }
+
+    private static func readExactData(count: Int, from fd: Int32) -> Data? {
+        guard count > 0 else { return Data() }
+        var data = Data(count: count)
+        let ok = data.withUnsafeMutableBytes { buf -> Bool in
+            guard let base = buf.baseAddress else { return false }
+            return readExact(into: base, count: count, from: fd)
+        }
+        return ok ? data : nil
+    }
+
+    private static func appendBigEndian(_ value: UInt32, to data: inout Data) {
+        var be = value.bigEndian
+        withUnsafeBytes(of: &be) { data.append(contentsOf: $0) }
+    }
+
+    private static func readBigEndianUInt32(_ bytes: [UInt8], offset: Int) -> UInt32 {
+        (UInt32(bytes[offset]) << 24)
+            | (UInt32(bytes[offset + 1]) << 16)
+            | (UInt32(bytes[offset + 2]) << 8)
+            | UInt32(bytes[offset + 3])
     }
 
     public static func setTimeout(_ fd: Int32, _ option: Int32, seconds: Int) {

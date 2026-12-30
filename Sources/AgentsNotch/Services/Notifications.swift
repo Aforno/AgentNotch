@@ -21,13 +21,65 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
     @ObservationIgnored var onOpenSession: (String) -> Void = { _ in }
     @ObservationIgnored var onAnswer: (String, UUID, ReplyDecision) -> Void = { _, _, _ in }
     /// Unavailable outside a bundled .app (tests, `swift run`).
-    private let center: UNUserNotificationCenter? = Bundle.main.bundleURL.pathExtension == "app" ? .current() : nil
+    private let center: UNUserNotificationCenter?
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let addNotificationRequest: (UNNotificationRequest) -> Void
+    @ObservationIgnored private let removeDeliveredNotifications: ([String]) -> Void
+    /// One delivery token per session. A late action must not retire a newer banner.
+    @ObservationIgnored private var delivered: [String: String] = [:]
+    @ObservationIgnored private var clearsDuringLaunch: Set<String>? = []
+    typealias DeliveredHandler = @MainActor @Sendable ([String: String]) -> Void
 
-    override init() {
+    override convenience init() {
+        let center: UNUserNotificationCenter? = Bundle.main.bundleURL.pathExtension == "app" ? .current() : nil
+        self.init(
+            center: center,
+            defaults: .standard,
+            addRequest: { center?.add($0) },
+            removeDelivered: { center?.removeDeliveredNotifications(withIdentifiers: $0) },
+            loadDelivered: { completion in
+                guard let center else { return completion([:]) }
+                center.getDeliveredNotifications { @Sendable notifications in
+                    var snapshot: [String: String] = [:]
+                    for notification in notifications {
+                        let request = notification.request
+                        let info = request.content.userInfo
+                        guard info["sessionID"] as? String == request.identifier else { continue }
+                        snapshot[request.identifier] = info["deliveryID"] as? String ?? info["replyID"] as? String ?? ""
+                    }
+                    Task { @MainActor [snapshot] in completion(snapshot) }
+                }
+            }
+        )
+    }
+
+    init(
+        center: UNUserNotificationCenter? = nil,
+        defaults: UserDefaults = .standard,
+        addRequest: @escaping (UNNotificationRequest) -> Void,
+        removeDelivered: @escaping ([String]) -> Void,
+        loadDelivered: (@escaping DeliveredHandler) -> Void = { $0([:]) }
+    ) {
+        self.center = center
+        self.defaults = defaults
+        self.addNotificationRequest = addRequest
+        self.removeDeliveredNotifications = removeDelivered
         super.init()
         center?.delegate = self
         registerCategories()
         refreshAuthorization()
+        loadDelivered { [weak self] in self?.restoreDelivered($0) }
+    }
+
+    /// Merge the notification center's launch snapshot with any hooks already received.
+    private func restoreDelivered(_ snapshot: [String: String]) {
+        var stale: [String] = []
+        for (id, token) in snapshot where delivered[id] == nil {
+            if clearsDuringLaunch?.contains(id) == true { stale.append(id) }
+            else { delivered[id] = token }
+        }
+        clearsDuringLaunch = nil
+        if !stale.isEmpty { removeDeliveredNotifications(stale) }
     }
 
     private func registerCategories() {
@@ -67,13 +119,16 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
     }
 
     func clear(_ sessionID: String) {
-        center?.removeDeliveredNotifications(withIdentifiers: [sessionID])
+        guard delivered.removeValue(forKey: sessionID) != nil else {
+            clearsDuringLaunch?.insert(sessionID)
+            return
+        }
+        removeDeliveredNotifications([sessionID])
     }
 
     /// Notifies when `session` newly needs attention, failed, or finished a long task,
     /// and clears a stale notification once it no longer does.
     func sessionChanged(_ session: AgentSession, from previous: AgentSession?, waitingCount: Int, canAnswer: Bool) {
-        let defaults = UserDefaults.standard
         guard !session.isInternalHelper,
               session.state != previous?.state || session.pendingReply?.id != previous?.pendingReply?.id else { return }
         let attentionOn = defaults.bool(forKey: AppPreferences.Key.attentionNotificationsEnabled)
@@ -93,7 +148,6 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
     }
 
     private func deliver(_ session: AgentSession, title: String, permissionID: UUID? = nil) {
-        let defaults = UserDefaults.standard
         // Privacy mode hides every user-derived field, including the project name.
         let isPrivate = defaults.bool(forKey: AppPreferences.Key.privacyModeEnabled)
         let content = UNMutableNotificationContent()
@@ -101,13 +155,29 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         content.subtitle = isPrivate ? session.provider.displayName : session.projectName ?? session.displayTitle
         content.body = isPrivate ? session.state.displayName : session.pendingReply?.title ?? session.activity
         content.categoryIdentifier = Category.attention
-        content.userInfo = ["sessionID": session.id]
+        let token = permissionID?.uuidString ?? UUID().uuidString
+        content.userInfo = ["sessionID": session.id, "deliveryID": token]
         if !isPrivate, let permissionID {
             content.categoryIdentifier = Category.permission
             content.userInfo["replyID"] = permissionID.uuidString
         }
         if defaults.bool(forKey: AppPreferences.Key.attentionNotificationSoundEnabled) { content.sound = .default }
-        center?.add(UNNotificationRequest(identifier: session.id, content: content, trigger: nil))
+        delivered[session.id] = token
+        addNotificationRequest(UNNotificationRequest(identifier: session.id, content: content, trigger: nil))
+    }
+
+    func handleResponse(sessionID: String, replyID: UUID?, action: String, deliveryID: String? = nil) {
+        if let token = deliveryID ?? replyID?.uuidString, let latest = delivered[sessionID], latest != token { return }
+        delivered[sessionID] = nil
+        switch action {
+        case Action.allow, Action.deny:
+            guard let replyID else { return }
+            onAnswer(sessionID, replyID, action == Action.allow ? .allow : .deny)
+        case Action.open, UNNotificationDefaultActionIdentifier:
+            onOpenSession(sessionID)
+        default:
+            break
+        }
     }
 
     nonisolated func userNotificationCenter(
@@ -120,15 +190,10 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         let info = response.notification.request.content.userInfo
         guard let id = info["sessionID"] as? String else { return }
         let replyID = (info["replyID"] as? String).flatMap(UUID.init(uuidString:))
+        let token = info["deliveryID"] as? String ?? replyID?.uuidString ?? ""
         let action = response.actionIdentifier
         await MainActor.run {
-            switch action {
-            case Action.allow, Action.deny:
-                guard let replyID else { return }
-                onAnswer(id, replyID, action == Action.allow ? .allow : .deny)
-            case Action.open, UNNotificationDefaultActionIdentifier: onOpenSession(id)
-            default: break
-            }
+            handleResponse(sessionID: id, replyID: replyID, action: action, deliveryID: token)
         }
     }
 }

@@ -6,6 +6,7 @@ struct OnboardingView: View {
     let onDone: () -> Void
 
     var body: some View {
+        let detected = runtime.integrations.detectedUninstalled
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
@@ -19,7 +20,6 @@ struct OnboardingView: View {
                         }
                     }
                     HealthMessages(runtime: runtime)
-                    let detected = runtime.integrations.detectedUninstalled
                     if !detected.isEmpty {
                         HStack(spacing: 12) {
                             VStack(alignment: .leading, spacing: 2) {
@@ -62,5 +62,8 @@ struct OnboardingView: View {
         }
         .frame(minWidth: 560, minHeight: 420)
         .windowSurface()
+        .task {
+            await runtime.integrations.refreshDetected()
+        }
     }
 }

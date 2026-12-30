@@ -9,6 +9,11 @@ struct HookIntake: Sendable {
     var events: [AgentEvent]
     /// Set when the hook should stay connected until the user answers.
     var prompt: PendingReply?
+
+    mutating func makePassive() {
+        prompt = nil
+        if !events.isEmpty { events[0].pendingReply = nil }
+    }
 }
 
 /// Turns raw provider hook JSON into events. Provider quirks live inline as
@@ -21,12 +26,13 @@ enum HookMapper {
     /// Reads one hook: its intake, plus a drift report when a provider Agent Notch observes
     /// sent something it could not read. Deliberately skipped hooks, such as Grok's duplicate
     /// compatibility callbacks, return neither. An unknown event still yields an empty intake.
-    static func read(_ request: HookRequest, home: URL = FileManager.default.homeDirectoryForCurrentUser)
-        -> (intake: HookIntake?, unrecognized: UnrecognizedHook?) {
+    static func read(
+        _ request: HookRequest, home: URL = FileManager.default.homeDirectoryForCurrentUser, precomputedOrigin: AgentOrigin? = nil
+    ) -> (intake: HookIntake?, unrecognized: UnrecognizedHook?) {
         guard let provider = provider(for: request, home: home) else { return (nil, nil) }
-        guard var payload = try? JSONDecoder().decode(HookPayload.self, from: request.payload) else {
-            let raw = try? JSONDecoder().decode(JSONValue.self, from: request.payload)
-            let event = raw?.string("hook_event_name", "hookEventName")?.nonEmpty ?? request.event?.nonEmpty
+        let decoded = HookPayload.decode(from: request.payload)
+        guard var payload = decoded.payload else {
+            let event = decoded.rawEvent ?? request.event?.nonEmpty
             return (nil, UnrecognizedHook(provider: provider, event: event, problem: .unreadablePayload, payload: request.payload))
         }
         if payload.hookEventName.nonEmpty == nil { payload.hookEventName = request.event ?? "" }
@@ -34,8 +40,9 @@ enum HookMapper {
             ? UnrecognizedHook(provider: provider, event: payload.hookEventName.nonEmpty, problem: .unknownEvent,
                                payload: request.payload)
             : nil
-        let origin = ProcessInfoReader.origin(parentPID: request.parentPID, environment: request.environment)
+        let origin = precomputedOrigin ?? ProcessInfoReader.origin(parentPID: request.parentPID, environment: request.environment)
         normalize(&payload, provider: provider, agentPID: origin?.processIdentifier)
+        warmProjectIdentity(for: payload.cwd)
         let context = ProviderContext.resolve(payload, provider: provider, home: home)
         payload.parentSessionId = context.parentSessionId ?? payload.parentSessionId
         payload.description = context.agentRole ?? payload.description
@@ -76,7 +83,7 @@ enum HookMapper {
         guard request.environment["GROK_HOOK_EVENT"] != nil else { return named }
         if request.provider == nil { return .grok }
         guard named == .claudeCode || named == .cursor else { return named }
-        return (try? HookInstaller(home: home).isInstalled(.grok)) == true ? nil : .grok
+        return HookInstaller.isGrokInstalled(home: home) ? nil : .grok
     }
 
     // MARK: Events

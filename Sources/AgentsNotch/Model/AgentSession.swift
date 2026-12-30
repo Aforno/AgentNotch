@@ -4,16 +4,20 @@ import Foundation
 struct AgentSession: Codable, Hashable, Identifiable, Sendable {
     let id: String
     var provider: AgentProvider
-    var task = TaskTitle.untitled
+    var task = TaskTitle.untitled {
+        didSet { if task != oldValue { refreshDisplayTitle() } }
+    }
     var activity: String
     var state: AgentState
     var startedAt: Date
     var updatedAt: Date
     var completedAt: Date?
     var cwd: String?
-    var projectName: String?
+    var projectName: String? {
+        didSet { if projectName != oldValue { refreshDisplayTitle() } }
+    }
     var recentFiles: [String] = []
-    /// Newest first, capped at `eventLimit`; the Activity timeline renders it.
+    /// Newest first, capped at `eventLimit`; slimmed to timeline fields for compact persistence.
     var events: [AgentEvent] = []
     var applicationURL: URL?
     var origin: AgentOrigin?
@@ -29,8 +33,18 @@ struct AgentSession: Codable, Hashable, Identifiable, Sendable {
     var waitingSince: Date?
     var waitingDuration: TimeInterval = 0
 
+    /// Cached display title, updated only when `task` or `projectName` changes.
+    private(set) var displayTitle: String = TaskTitle.untitled
+
     static let eventLimit = 50
     static let historyLimit = 6
+
+    private enum CodingKeys: String, CodingKey {
+        case id, provider, task, activity, state, startedAt, updatedAt, completedAt
+        case cwd, projectName, recentFiles, events, applicationURL, origin
+        case parentSessionId, agentRole, plan, workflows, pendingReplies
+        case officialTitle, isInternalHelper, turnStartedAt, waitingSince, waitingDuration
+    }
 
     init(event: AgentEvent) {
         id = event.sessionId
@@ -44,6 +58,7 @@ struct AgentSession: Codable, Hashable, Identifiable, Sendable {
         mergeContext(event)
         advance(with: event)
         record(event)
+        refreshDisplayTitle()
     }
 
     init(from decoder: Decoder) throws {
@@ -62,7 +77,7 @@ struct AgentSession: Codable, Hashable, Identifiable, Sendable {
         let directory = cwd
         var seen = Set<String>()
         recentFiles = files.map { Self.filePath($0, in: directory) }.filter { seen.insert($0).inserted }
-        events = try container.decodeIfPresent([AgentEvent].self, forKey: .events) ?? []
+        events = (try container.decodeIfPresent([AgentEvent].self, forKey: .events) ?? []).map(Self.slimmed)
         applicationURL = try container.decodeIfPresent(URL.self, forKey: .applicationURL)
         origin = try container.decodeIfPresent(AgentOrigin.self, forKey: .origin)
         parentSessionId = try container.decodeIfPresent(String.self, forKey: .parentSessionId)
@@ -75,12 +90,57 @@ struct AgentSession: Codable, Hashable, Identifiable, Sendable {
         turnStartedAt = try container.decodeIfPresent(Date.self, forKey: .turnStartedAt)
         waitingSince = try container.decodeIfPresent(Date.self, forKey: .waitingSince)
         waitingDuration = try container.decodeIfPresent(TimeInterval.self, forKey: .waitingDuration) ?? 0
+        refreshDisplayTitle()
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(provider, forKey: .provider)
+        try container.encode(task, forKey: .task)
+        try container.encode(activity, forKey: .activity)
+        try container.encode(state, forKey: .state)
+        try container.encode(startedAt, forKey: .startedAt)
+        try container.encode(updatedAt, forKey: .updatedAt)
+        try container.encodeIfPresent(completedAt, forKey: .completedAt)
+        try container.encodeIfPresent(cwd, forKey: .cwd)
+        try container.encodeIfPresent(projectName, forKey: .projectName)
+        try container.encode(recentFiles, forKey: .recentFiles)
+        try container.encode(events.map(Self.slimmed), forKey: .events)
+        try container.encodeIfPresent(applicationURL, forKey: .applicationURL)
+        try container.encodeIfPresent(origin, forKey: .origin)
+        try container.encodeIfPresent(parentSessionId, forKey: .parentSessionId)
+        try container.encodeIfPresent(agentRole, forKey: .agentRole)
+        try container.encodeIfPresent(plan, forKey: .plan)
+        try container.encode(workflows, forKey: .workflows)
+        try container.encode(pendingReplies, forKey: .pendingReplies)
+        try container.encode(officialTitle, forKey: .officialTitle)
+        try container.encode(isInternalHelper, forKey: .isInternalHelper)
+        try container.encodeIfPresent(turnStartedAt, forKey: .turnStartedAt)
+        try container.encodeIfPresent(waitingSince, forKey: .waitingSince)
+        try container.encode(waitingDuration, forKey: .waitingDuration)
     }
 
     var isActive: Bool { state.isActive }
     var isSubagent: Bool { parentSessionId != nil }
     var pendingReply: PendingReply? { pendingReplies.last }
-    var displayTitle: String { TaskTitle.displayable(task) ?? projectName ?? TaskTitle.untitled }
+
+    /// Strips fields already folded onto `AgentSession`, leaving only timeline and turn-matching fields.
+    static func slimmed(_ event: AgentEvent) -> AgentEvent {
+        AgentEvent(
+            id: event.id,
+            sessionId: event.sessionId,
+            provider: event.provider,
+            hook: event.hook,
+            state: event.state,
+            activity: event.activity,
+            timestamp: event.timestamp,
+            tool: event.tool,
+            toolCallID: event.toolCallID,
+            promptId: event.promptId,
+            pendingReply: event.pendingReply.map { PendingReply(id: $0.id, title: "", kind: .elicitation, createdAt: $0.createdAt) }
+        )
+    }
 
     func totalDuration(at now: Date = Date()) -> TimeInterval {
         max(0, (completedAt ?? now).timeIntervalSince(startedAt))
@@ -284,8 +344,13 @@ struct AgentSession: Codable, Hashable, Identifiable, Sendable {
     }
 
     private mutating func record(_ event: AgentEvent) {
-        let index = events.firstIndex { $0.timestamp <= event.timestamp } ?? events.endIndex
-        events.insert(event, at: index)
+        let slim = Self.slimmed(event)
+        let index = events.firstIndex { $0.timestamp <= slim.timestamp } ?? events.endIndex
+        events.insert(slim, at: index)
         if events.count > Self.eventLimit { events.removeLast(events.count - Self.eventLimit) }
+    }
+
+    private mutating func refreshDisplayTitle() {
+        displayTitle = TaskTitle.displayable(task) ?? projectName ?? TaskTitle.untitled
     }
 }

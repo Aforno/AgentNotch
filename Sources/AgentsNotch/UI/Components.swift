@@ -1,50 +1,76 @@
 import AppKit
+import QuartzCore
 import SwiftUI
 
 /// The state glyph, or a compositor-driven spinner while the agent works.
 struct StateIndicator: View {
     let state: AgentState
     var size: CGFloat = 12
+    @AppStorage(AppPreferences.Key.animationsEnabled) private var animationsEnabled = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Group {
+        let content = Group {
             if let symbol = state.symbol {
                 Image(systemName: symbol).font(.system(size: size, weight: .bold))
             } else {
-                Spinner(color: NSColor(state.color), animates: !reduceMotion)
+                Spinner(color: NSColor(state.color), animates: animationsEnabled && !reduceMotion)
             }
         }
         .foregroundStyle(state.color)
         .frame(width: size, height: size)
-        .shadow(color: state.color.opacity(state.needsAttention ? 0.7 : 0), radius: 4)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(state.displayName)
+
+        if state.needsAttention {
+            content.shadow(color: state.color.opacity(0.7), radius: 4)
+        } else {
+            content
+        }
     }
 }
 
-/// A Core Animation ring: the render server spins it, so a busy notch costs no
-/// SwiftUI updates. Reduce Motion leaves a static ring.
-private struct Spinner: NSViewRepresentable {
+/// A Core Animation ring capped to 24fps so ProMotion displays can step down
+/// and WindowServer avoids 120Hz compositing. Pauses while displays sleep or
+/// the hosting window is occluded; Reduce Motion / disabled animations leave a static ring.
+struct Spinner: NSViewRepresentable {
     let color: NSColor
     let animates: Bool
 
-    func makeNSView(context _: Context) -> RingView { RingView() }
+    static let preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 24)
+    static let spinAnimationKey = "spin"
 
-    func updateNSView(_ view: RingView, context _: Context) {
-        view.ring.strokeColor = color.cgColor
-        guard animates else { return view.ring.removeAllAnimations() }
-        guard view.ring.animation(forKey: "spin") == nil else { return }
+    static func makeSpinAnimation() -> CABasicAnimation {
         let spin = CABasicAnimation(keyPath: "transform.rotation.z")
         spin.toValue = -Double.pi * 2
         spin.duration = 0.9
         spin.repeatCount = .infinity
         spin.isRemovedOnCompletion = false
-        view.ring.add(spin, forKey: "spin")
+        spin.preferredFrameRateRange = preferredFrameRateRange
+        return spin
+    }
+
+    func makeNSView(context _: Context) -> RingView { RingView() }
+
+    func updateNSView(_ view: RingView, context _: Context) {
+        view.configure(color: color, animates: animates)
+    }
+
+    static func dismantleNSView(_ view: RingView, coordinator _: ()) {
+        view.ring.removeAllAnimations()
     }
 
     final class RingView: NSView {
         let ring = CAShapeLayer()
+        private var wantsAnimation = false
+        private var isScreenAsleep = false
+        private var isWindowOccluded = false
+        // Owned on @MainActor; removed in deinit when the spinner view tears down.
+        private nonisolated(unsafe) var sleepObserver: NSObjectProtocol?
+        // Owned on @MainActor; removed in deinit when the spinner view tears down.
+        private nonisolated(unsafe) var wakeObserver: NSObjectProtocol?
+        // Owned on @MainActor; removed in deinit when the spinner view tears down.
+        private nonisolated(unsafe) var occlusionObserver: NSObjectProtocol?
 
         override init(frame: NSRect) {
             super.init(frame: frame)
@@ -54,10 +80,84 @@ private struct Spinner: NSViewRepresentable {
             ring.strokeStart = 0.12
             ring.strokeEnd = 0.82
             layer?.addSublayer(ring)
+
+            let workspaceCenter = NSWorkspace.shared.notificationCenter
+            sleepObserver = workspaceCenter.addObserver(
+                forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.setScreenAsleep(true) }
+            }
+            wakeObserver = workspaceCenter.addObserver(
+                forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.setScreenAsleep(false) }
+            }
         }
 
         @available(*, unavailable)
         required init?(coder _: NSCoder) { nil }
+
+        deinit {
+            let workspaceCenter = NSWorkspace.shared.notificationCenter
+            if let sleepObserver { workspaceCenter.removeObserver(sleepObserver) }
+            if let wakeObserver { workspaceCenter.removeObserver(wakeObserver) }
+            if let occlusionObserver { NotificationCenter.default.removeObserver(occlusionObserver) }
+        }
+
+        var isAnimating: Bool {
+            ring.animation(forKey: Spinner.spinAnimationKey) != nil
+        }
+
+        func configure(color: NSColor, animates: Bool) {
+            ring.strokeColor = color.cgColor
+            wantsAnimation = animates
+            syncAnimation()
+        }
+
+        func setScreenAsleep(_ asleep: Bool) {
+            guard isScreenAsleep != asleep else { return }
+            isScreenAsleep = asleep
+            syncAnimation()
+        }
+
+        func setWindowOccluded(_ occluded: Bool) {
+            guard isWindowOccluded != occluded else { return }
+            isWindowOccluded = occluded
+            syncAnimation()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let occlusionObserver {
+                NotificationCenter.default.removeObserver(occlusionObserver)
+                self.occlusionObserver = nil
+            }
+            guard let window else {
+                isWindowOccluded = true
+                syncAnimation()
+                return
+            }
+            isWindowOccluded = !window.occlusionState.contains(.visible)
+            occlusionObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let window = self.window else { return }
+                    self.setWindowOccluded(!window.occlusionState.contains(.visible))
+                }
+            }
+            syncAnimation()
+        }
+
+        private func syncAnimation() {
+            if wantsAnimation && !isScreenAsleep && !isWindowOccluded {
+                if ring.animation(forKey: Spinner.spinAnimationKey) == nil {
+                    ring.add(Spinner.makeSpinAnimation(), forKey: Spinner.spinAnimationKey)
+                }
+            } else {
+                ring.removeAnimation(forKey: Spinner.spinAnimationKey)
+            }
+        }
 
         override func layout() {
             super.layout()
@@ -110,13 +210,52 @@ struct ProviderIcon: View {
     }
 }
 
-/// "4m" ages, or "4m ago" when `phrased`, refreshed twice a minute.
+/// Fires only when `ElapsedLabel`'s formatted text will actually change:
+/// next whole minute under 1 hour, next whole hour under 24 hours, next whole day beyond.
+struct AdaptiveElapsedSchedule: TimelineSchedule {
+    let since: Date
+
+    func entries(from startDate: Date, mode _: TimelineScheduleMode) -> Entries {
+        Entries(since: since, startDate: startDate)
+    }
+
+    struct Entries: Sequence, IteratorProtocol {
+        let since: Date
+        private var nextDate: Date?
+
+        init(since: Date, startDate: Date) {
+            self.since = since
+            nextDate = startDate
+        }
+
+        mutating func next() -> Date? {
+            guard let current = nextDate else { return nil }
+            nextDate = AdaptiveElapsedSchedule.nextBoundary(since: since, after: current)
+            return current
+        }
+    }
+
+    nonisolated static func nextBoundary(since: Date, after date: Date) -> Date {
+        let elapsed = date.timeIntervalSince(since)
+        guard elapsed >= 0 else { return since.addingTimeInterval(60) }
+        let step: TimeInterval = switch elapsed {
+        case ..<3_600: 60
+        case ..<86_400: 3_600
+        default: 86_400
+        }
+        let nextBucket = floor(elapsed / step) + 1
+        let candidate = since.addingTimeInterval(nextBucket * step)
+        return candidate > date ? candidate : since.addingTimeInterval((nextBucket + 1) * step)
+    }
+}
+
+/// "4m" ages, or "4m ago" when `phrased`, refreshed only at actual unit boundaries.
 struct ElapsedLabel: View {
     let since: Date
     var phrased = false
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 30)) { context in
+        TimelineView(AdaptiveElapsedSchedule(since: since)) { context in
             let age = context.date.timeIntervalSince(since)
             Text(phrased ? Self.phrase(age) : Self.format(age))
                 .font(Fonts.footnote)

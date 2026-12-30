@@ -6,6 +6,13 @@ use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Passive hooks return sooner, and OpenCode sends events directly to Agent
+  Notch. The notch uses less animation and pointer tracking when idle.
+- Activity Center caches search results. Session history moves to a local
+  SQLite database on first launch so updates only write changed sessions.
+
 ### Fixed
 
 - Approval buttons fit short prompts, and pinned details show the command,

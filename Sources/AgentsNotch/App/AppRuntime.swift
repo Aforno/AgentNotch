@@ -1,18 +1,12 @@
 import AgentsNotchCore
+import Darwin
 import Foundation
 import Observation
 
-enum SessionDestination: Equatable {
-    case notch(String)
-    case activityCenter(String)
-}
+enum SessionDestination: Equatable { case notch(String), activityCenter(String) }
 
 /// Windows and panels the runtime can ask the app delegate to show.
-enum Route {
-    case activityCenter(search: Bool)
-    case settings
-    case onboarding
-}
+enum Route { case activityCenter(search: Bool), settings, onboarding }
 
 /// Wires the hook server, session store, history, integrations, and
 /// notifications together. Views read state from here and call its actions.
@@ -41,23 +35,40 @@ final class AppRuntime {
     @ObservationIgnored private let socketURL: URL
     @ObservationIgnored private let history: SessionHistory
     @ObservationIgnored private let answering: @Sendable () -> Bool
+    @ObservationIgnored private let saveInterval: Duration
+    @ObservationIgnored private let reconnectGraceDuration: TimeInterval
+    @ObservationIgnored private let pruneInterval: Duration
     @ObservationIgnored private var server: HookServer?
+    @ObservationIgnored private let inbox = HookInbox()
     /// The payload behind each held hook, needed to format its answer.
     @ObservationIgnored private var waiters: [UUID: (provider: AgentProvider, payload: HookPayload)] = [:]
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
-    @ObservationIgnored private var saveTask: Task<Void, Never>?
+    @ObservationIgnored private var historyLoadTask: Task<Void, Never>?
+    @ObservationIgnored private var reconnectTask: Task<Void, Never>?
+    @ObservationIgnored private var pruneTask: Task<Void, Never>?
+    @ObservationIgnored private var exitSources: [Int32: DispatchSourceProcess] = [:]
+    @ObservationIgnored private var pendingHistory: HistoryLoad?
+    @ObservationIgnored private var startupEvents: [StartupEvent]?
+    @ObservationIgnored private var writer: HistoryWriter?
+    @ObservationIgnored private var isRunning = false
 
-    @ObservationIgnored private let historyQueue = DispatchQueue(label: "agentnotch.history", qos: .utility)
-    @ObservationIgnored private var canSaveHistory = false
+    private enum StartupEvent { case intake(HookIntake), open(String) }
 
     /// Restored sessions stay `.unknown` this long before they are assumed finished.
     static let reconnectGrace: TimeInterval = 90
+    static let defaultSaveInterval: Duration = .milliseconds(2500)
+    static let defaultPruneInterval: Duration = .seconds(3600)
 
     init(socketURL: URL = HookSocket.defaultURL, history: SessionHistory = SessionHistory(),
-         installer: HookInstaller = HookInstaller(), answering: @escaping @Sendable () -> Bool = { AppRuntime.answersFromNotch }) {
+         installer: HookInstaller = HookInstaller(), answering: @escaping @Sendable () -> Bool = { AppRuntime.answersFromNotch },
+         saveInterval: Duration = AppRuntime.defaultSaveInterval, reconnectGrace: TimeInterval = AppRuntime.reconnectGrace,
+         pruneInterval: Duration = AppRuntime.defaultPruneInterval) {
         self.socketURL = socketURL
         self.history = history
         self.answering = answering
+        self.saveInterval = saveInterval
+        self.reconnectGraceDuration = reconnectGrace
+        self.pruneInterval = pruneInterval
         integrations = Integrations(installer: installer)
         notifications.onOpenSession = { [weak self] in self?.present($0) }
         notifications.onAnswer = { [weak self] id, replyID, decision in
@@ -74,58 +85,75 @@ final class AppRuntime {
     }
 
     func start() {
-        do {
-            let saved = try history.load()
-            historyNotice = saved.notice
-            store.restore(saved.sessions)
-            canSaveHistory = true
-        } catch {
-            historyNotice = "Session history could not be loaded. Saving is paused. \(error.localizedDescription)"
+        isRunning = true
+        store.onChange = { [weak self] in self?.handleStoreChange() }
+        // Accept hooks immediately, but apply them in order after the saved session context is available.
+        let load = HistoryLoad(history)
+        pendingHistory = load
+        startupEvents = []
+        let listenTask = Task { await self.listen() }
+        let loadTask = Task {
+            let result = await Task.detached(priority: .userInitiated) { load.resolve() }.value
+            guard !Task.isCancelled else { return }
+            self.restoreHistory(result)
+            self.writer?.schedule()
+            await self.restoreGrokWorkflows()
+            guard !Task.isCancelled else { return }
+            self.armReconnectGrace()
+            self.pruneHistory()
         }
-        store.onChange = { [weak self] in self?.scheduleSave() }
-        tasks = [
-            Task { await self.listen() },
-            Task { await self.integrations.refreshAll(answering: self.answering()) },
-            Task { await self.maintain() },
-        ]
+        historyLoadTask = loadTask
+        tasks = [listenTask, Task { await self.integrations.refreshAll(answering: self.answering()) }, loadTask]
         updates.start()
     }
 
+    /// Awaits completion of the asynchronous startup history load (useful in tests).
+    func waitForHistoryLoad() async { await historyLoadTask?.value }
+
     func stop() {
+        isRunning = false
         tasks.forEach { $0.cancel() }
-        server?.stop()
-        server = nil
-        saveTask?.cancel()
-        guard canSaveHistory else { return }
-        canSaveHistory = false
-        let sessions = store.sessions
-        historyQueue.sync { try? history.save(sessions) }
+        tasks.removeAll()
+        historyLoadTask = nil
+        store.onChange = {}
+        reconnectTask?.cancel()
+        pruneTask?.cancel()
+        reconnectTask = nil
+        pruneTask = nil
+        exitSources.values.forEach { $0.cancel() }
+        exitSources.removeAll()
+        stopServer()
+        if let pendingHistory { restoreHistory(pendingHistory.resolve()) }
+        for id in waiters.keys { hangUp(id) }
+        writer?.stop()
+        writer = nil
     }
 
     // MARK: Hooks
 
     /// Starts the listener without changing installed hooks or loading history.
     func startServer() throws {
-        let server = HookServer(url: socketURL, handler: { [weak self, answering] request in
+        let server = HookServer(url: socketURL, handler: { [weak self, answering, inbox] request in
             Self.respond(to: request, answering: answering(),
-                         publish: { intake in Task { @MainActor in self?.receive(intake) } },
-                         report: { hook in Task { @MainActor in self?.integrations.noteUnrecognized(hook) } })
-        }, onHangUp: { [weak self] id in
-            Task { @MainActor in self?.hangUp(id) }
-        })
+                         publish: { [weak self] intake in inbox.post { [weak self] in self?.receive(intake) } },
+                         report: { [weak self] hook in inbox.post { [weak self] in self?.integrations.noteUnrecognized(hook) } })
+        }, onHangUp: { [weak self, inbox] id in inbox.post { [weak self] in self?.hangUp(id) } })
         try server.start()
         self.server = server
         serverError = nil
+    }
+
+    private func stopServer() {
+        server?.stopAndDrain()
+        server = nil
+        inbox.drain()
     }
 
     /// Binds the socket, retrying with backoff while another process holds it.
     private func listen() async {
         for attempt in 0... {
             if Task.isCancelled { return }
-            do {
-                try startServer()
-                return
-            } catch {
+            do { try startServer(); return } catch {
                 serverError = error.localizedDescription
                 try? await Task.sleep(for: .seconds(min(30, 1 << min(attempt, 5))))
                 if Task.isCancelled { return }
@@ -133,35 +161,37 @@ final class AppRuntime {
         }
     }
 
-    /// Runs on the server's queue: map the hook, then either answer passively
-    /// or hold the connection for the user's decision. Hooks it cannot read go to `report`.
+    /// Runs on the server's queue: passive hooks capture parent-PID origin and reply
+    /// before mapping; holdable prompts map synchronously so the server can hold.
     nonisolated static func respond(
         to request: HookRequest, answering: Bool, publish: @escaping @Sendable (HookIntake) -> Void,
-        report: @Sendable (UnrecognizedHook) -> Void
+        report: @escaping @Sendable (UnrecognizedHook) -> Void
     ) -> (response: HookServer.Response, publish: @Sendable () -> Void) {
         if request.event == HookRequest.probeEvent { return (.reply(HookRequest.probeResponse), {}) }
         let passive = HookRequest.passiveResponse(provider: request.provider, event: request.event)
+        if !answering || !request.answer || !HookMapper.mayHold(request) {
+            let origin = HookMapper.captureOrigin(for: request)
+            return (.reply(passive), {
+                let (mapped, unrecognized) = HookMapper.read(request, precomputedOrigin: origin)
+                if let unrecognized { report(unrecognized) }
+                guard var intake = mapped else { return }
+                if intake.prompt != nil { intake.makePassive() }
+                publish(intake)
+            })
+        }
         let (mapped, unrecognized) = HookMapper.read(request)
         if let unrecognized { report(unrecognized) }
-        guard var intake = mapped else { return (.reply(passive), {}) }
-        if !answering, intake.prompt != nil {
-            intake.prompt = nil
-            intake.events[0].pendingReply = nil
-        }
+        guard let intake = mapped else { return (.reply(passive), {}) }
         let response: HookServer.Response = intake.prompt.map { .hold($0.id) } ?? .reply(passive)
-        let published = intake
-        return (response, { publish(published) })
+        return (response, { publish(intake) })
     }
 
-    private func receive(_ intake: HookIntake) {
+    func receive(_ intake: HookIntake) {
         var intake = intake
+        if intake.prompt != nil, !answering() { releasePrompt(&intake) }
+        if startupEvents != nil { startupEvents?.append(.intake(intake)); return }
         if let prompt = intake.prompt {
-            if answering() {
-                waiters[prompt.id] = (intake.provider, intake.payload)
-            } else {
-                server?.answer(prompt.id, with: HookRequest.passiveResponse(provider: intake.provider.rawValue, event: intake.payload.hookEventName))
-                intake.events[0].pendingReply = nil
-            }
+            waiters[prompt.id] = (intake.provider, intake.payload)
         }
         integrations.noteEvent(from: intake.provider, hook: intake.payload.hook)
         intake.events.forEach(process)
@@ -186,20 +216,19 @@ final class AppRuntime {
     /// Return control to the provider as soon as its request can no longer be answered here.
     private func release(_ id: UUID) {
         guard let waiter = waiters[id] else { return }
-        server?.answer(id, with: HookRequest.passiveResponse(provider: waiter.provider.rawValue, event: waiter.payload.hookEventName))
+        server?.submitAnswer(id, with: HookRequest.passiveResponse(provider: waiter.provider.rawValue, event: waiter.payload.hookEventName))
         hangUp(id)
     }
 
     private func hangUp(_ id: UUID) {
+        if startupEvents != nil { retireBufferedPrompts(matching: id); return }
         waiters[id] = nil
         let previous = store.sessions.first { $0.pendingReply?.id == id }
         store.removePendingReply(id)
         guard let previous, let session = store.session(previous.id) else { return }
         if canAnswer(session) {
             notifications.sessionChanged(session, from: previous, waitingCount: store.attentionSessions.count, canAnswer: true)
-        } else {
-            notifications.clear(session.id)
-        }
+        } else { notifications.clear(session.id) }
     }
 
     func canAnswer(_ session: AgentSession) -> Bool {
@@ -210,55 +239,116 @@ final class AppRuntime {
         guard canAnswer(session), let reply = session.pendingReply, let waiter = waiters[reply.id],
               store.session(session.id)?.pendingReply?.id == reply.id else { return }
         let output = HookMapper.output(for: decision, provider: waiter.provider, payload: waiter.payload)
-        let delivered = server?.answer(reply.id, with: output)
+        let event = AgentEvent(sessionId: session.id, provider: session.provider, state: .running, activity: decision.summary)
+        server?.submitAnswer(reply.id, with: output) { [weak self, inbox] delivered in
+            if delivered { inbox.post { [weak self] in self?.process(event) } }
+        }
+        // Retire the action immediately so a second click cannot answer it again.
         hangUp(reply.id)
-        guard delivered == true else { return }
-        // The reducer keeps the session waiting if another connection still needs a decision.
-        process(AgentEvent(sessionId: session.id, provider: session.provider, state: .running, activity: decision.summary))
     }
 
-    /// Re-installs hooks after the answer-mode or privacy preference changes.
+    private func releasePrompt(_ intake: inout HookIntake) {
+        guard let prompt = intake.prompt else { return }
+        let fallback = HookRequest.passiveResponse(provider: intake.provider.rawValue, event: intake.payload.hookEventName)
+        server?.submitAnswer(prompt.id, with: fallback)
+        intake.makePassive()
+    }
+
+    /// A disconnected hook or a privacy change must also retire prompts awaiting history.
+    private func retireBufferedPrompts(matching id: UUID? = nil) {
+        for index in startupEvents?.indices ?? 0..<0 {
+            guard case var .intake(intake) = startupEvents?[index],
+                  let prompt = intake.prompt, id == nil || prompt.id == id else { continue }
+            releasePrompt(&intake)
+            startupEvents?[index] = .intake(intake)
+        }
+    }
+
     func answerModeChanged() {
         if !answering() {
+            inbox.drain()
+            retireBufferedPrompts()
             for id in waiters.keys { release(id) }
         }
         Task { await integrations.refreshAll(answering: answering()) }
     }
 
-    // MARK: Housekeeping
+    // MARK: Persistence & Event-Driven Maintenance
 
-    /// One slow loop for every timer: reconnect grace, Cursor exits, retention.
-    private func maintain() async {
-        let launched = Date()
-        await restoreGrokWorkflows()
-        var graceExpired = false
-        while !Task.isCancelled {
-            if !graceExpired, Date().timeIntervalSince(launched) > Self.reconnectGrace {
-                graceExpired = true
-                store.completeUnknown()
+    /// Replay each hook against the saved timeline, including SessionEnd and disconnected prompts.
+    private func restoreHistory(_ result: HistoryLoad.Outcome) {
+        pendingHistory = nil
+        switch result {
+        case let .success(saved):
+            historyNotice = saved.notice
+            store.restore(saved.sessions)
+        case let .failure(error):
+            historyNotice = "Session history could not be loaded. Saving is paused. \(error.localizedDescription)"
+        }
+        let events = startupEvents ?? []
+        startupEvents = nil
+        for event in events {
+            switch event {
+            case let .intake(intake): receive(intake)
+            case let .open(id): if isRunning { present(id) }
             }
-            store.completeExitedSessions()
-            pruneHistory()
-            try? await Task.sleep(for: .seconds(3))
+        }
+        if case .success = result {
+            writer = HistoryWriter(store: store, history: history, interval: saveInterval)
+            writer?.report = { [weak self, historyNotice] message in self?.historyNotice = message ?? historyNotice }
+        }
+    }
+
+    private func handleStoreChange() {
+        syncExitWatchers()
+        if !store.hasUnknownSessions, let reconnectTask { reconnectTask.cancel(); self.reconnectTask = nil }
+        writer?.schedule()
+    }
+
+    private func armReconnectGrace() {
+        reconnectTask?.cancel(); reconnectTask = nil
+        guard store.hasUnknownSessions else { return }
+        let delay = reconnectGraceDuration
+        reconnectTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
+            self?.reconnectTask = nil; self?.store.completeUnknown()
+        }
+    }
+
+    private func syncExitWatchers() {
+        let wanted = store.exitWatchedPIDs
+        for (pid, source) in exitSources where !wanted.contains(pid) { source.cancel(); exitSources.removeValue(forKey: pid) }
+        for pid in wanted where exitSources[pid] == nil {
+            let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
+            source.setEventHandler { [weak self] in
+                MainActor.assumeIsolated {
+                    self?.exitSources.removeValue(forKey: pid)?.cancel()
+                    self?.store.completeExitedSessions(exitedPID: pid)
+                }
+            }
+            exitSources[pid] = source
+            source.resume()
+            if kill(pid, 0) != 0, errno == ESRCH {
+                exitSources.removeValue(forKey: pid)?.cancel()
+                Task { @MainActor [weak self] in self?.store.completeExitedSessions(exitedPID: pid) }
+            }
         }
     }
 
     func pruneHistory() {
         let days = UserDefaults.standard.integer(forKey: AppPreferences.Key.historyRetentionDays)
-        guard let window = SessionHistory.retention(days: days) else { return }
+        guard let window = SessionHistory.retention(days: days) else { pruneTask?.cancel(); pruneTask = nil; return }
         store.prune(completedBefore: Date().addingTimeInterval(-window))
-    }
-
-    private func scheduleSave() {
-        guard canSaveHistory, saveTask == nil else { return }
-        saveTask = Task {
-            try? await Task.sleep(for: .milliseconds(500))
-            guard !Task.isCancelled else { return }
-            saveTask = nil
-            let sessions = store.sessions
-            historyQueue.async { [history] in
-                do { try history.save(sessions) }
-                catch { Task { @MainActor in self.historyNotice = "Could not save session history: \(error.localizedDescription)" } }
+        guard isRunning, pruneTask == nil else { return }
+        let interval = pruneInterval
+        pruneTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: interval)
+                guard !Task.isCancelled, let self else { return }
+                let days = UserDefaults.standard.integer(forKey: AppPreferences.Key.historyRetentionDays)
+                guard let window = SessionHistory.retention(days: days) else { return self.pruneTask = nil }
+                self.store.prune(completedBefore: Date().addingTimeInterval(-window))
             }
         }
     }
@@ -266,6 +356,7 @@ final class AppRuntime {
     /// Only persisted, unverified sessions may take lifecycle evidence from Grok's files.
     private func restoreGrokWorkflows() async {
         let candidates = store.sessions.filter { $0.provider == .grok && $0.state == .unknown }
+        guard !candidates.isEmpty else { return }
         let home = integrations.installer.home
         let evidence = await Task.detached(priority: .utility) {
             candidates.compactMap { ProviderContext.restoredWorkflow(for: $0, home: home) }
@@ -281,7 +372,6 @@ final class AppRuntime {
 
     // MARK: Navigation
 
-    /// Surface conflicts on launch as well as when choosing a new shortcut.
     @discardableResult
     func setShortcut(_ choice: GlobalShortcutChoice, for slot: GlobalShortcut.Slot) -> Bool {
         let registered = shortcuts?.register(choice, for: slot) == true
@@ -289,35 +379,21 @@ final class AppRuntime {
         return registered
     }
 
-    /// Shows a session in the notch when it is there, otherwise in Activity Center.
     func present(_ sessionID: String) {
+        if startupEvents != nil { startupEvents?.append(.open(sessionID)); return }
         guard store.session(sessionID) != nil else { return }
         if panel?.isSurfaceEnabled == true, store.group(containing: sessionID)?.isActive == true {
-            requestedSession = .notch(sessionID)
-            panel?.show()
+            requestedSession = .notch(sessionID); panel?.show()
         } else {
-            requestedSession = .activityCenter(sessionID)
-            route(.activityCenter(search: false))
+            requestedSession = .activityCenter(sessionID); route(.activityCenter(search: false))
         }
     }
 
-    func consumeRequestedSession() {
-        requestedSession = nil
-    }
-
-    func openActivityCenter(search: Bool = false) {
-        if search { searchRequest += 1 }
-        route(.activityCenter(search: search))
-    }
-
+    func consumeRequestedSession() { requestedSession = nil }
+    func openActivityCenter(search: Bool = false) { if search { searchRequest += 1 }; route(.activityCenter(search: search)) }
     func toggleNotch() {
         guard panel?.isSurfaceEnabled == true else { return openActivityCenter() }
-        panel?.show()
-        notchToggleRequest += 1
+        panel?.show(); notchToggleRequest += 1
     }
-
-    func openSettings(_ pane: SettingsPane? = nil) {
-        if let pane { settingsPane = pane }
-        route(.settings)
-    }
+    func openSettings(_ pane: SettingsPane? = nil) { if let pane { settingsPane = pane }; route(.settings) }
 }

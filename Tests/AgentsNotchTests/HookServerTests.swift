@@ -43,23 +43,6 @@ struct HookServerTests {
         try? FileManager.default.removeItem(at: socket.deletingLastPathComponent())
     }
 
-    private func next(from stream: AsyncStream<UUID>, timeout: Duration = .seconds(5)) async throws -> UUID {
-        try await withThrowingTaskGroup(of: UUID.self) { group in
-            group.addTask {
-                var iterator = stream.makeAsyncIterator()
-                guard let value = await iterator.next() else { throw CancellationError() }
-                return value
-            }
-            group.addTask {
-                try await Task.sleep(for: timeout)
-                throw CancellationError()
-            }
-            guard let first = try await group.next() else { throw CancellationError() }
-            group.cancelAll()
-            return first
-        }
-    }
-
     @Test func passiveReply() throws {
         let server = try server()
         defer { server.stop(); cleanup() }
@@ -93,10 +76,10 @@ struct HookServerTests {
         runtime.store.onChange = { [weak runtime, heldContinuation] in
             if let id = runtime?.store.session(sessionID)?.pendingReply?.id { heldContinuation.yield(id) }
         }
-        func send(_ event: String) -> Task<Data?, Never> {
+        func send(_ event: String) -> Task<Data?, Error> {
             var request = request(event)
             request.payload = Data(#"{"session_id":"overlap","tool_name":"Bash"}"#.utf8)
-            return Task.detached { [socket, request] in HookSocket.send(request, to: socket, timeout: 5) }
+            return blockingClient { [socket, request] in HookSocket.send(request, to: socket, timeout: 5) }
         }
 
         let first = send("PermissionRequest")
@@ -109,22 +92,22 @@ struct HookServerTests {
         #expect(runtime.store.session(sessionID)?.pendingReplies.map(\.id) == [firstID, secondID])
 
         runtime.notifications.onAnswer(sessionID, secondID, .deny)
-        let denial = try #require(await second.value)
+        let denial = try #require(try await second.value)
         #expect(String(decoding: denial, as: UTF8.self).contains(#""behavior":"deny""#))
         #expect(runtime.store.session(sessionID)?.pendingReply?.id == firstID)
-        _ = await send("Stop").value
-        #expect(await first.value == Data())
+        _ = try await send("Stop").value
+        #expect(try await first.value == Data())
         #expect(runtime.store.session(sessionID)?.state == .completed)
     }
 
     @Test func heldConnectionReceivesTheAnswer() async throws {
         let server = try server()
         defer { server.stop(); cleanup() }
-        let reply = Task.detached { [socket] in HookSocket.send(request("Hold"), to: socket, timeout: 5) }
+        let reply = blockingClient { [socket] in HookSocket.send(request("Hold"), to: socket, timeout: 5) }
         let id = try await next(from: heldStream)
-        #expect(server.answer(id, with: Data("allow".utf8)))
-        #expect(await reply.value == Data("allow".utf8))
-        #expect(!server.answer(id, with: Data("again".utf8)))
+        #expect(server.submitAnswer(id, with: Data("allow".utf8)))
+        #expect(try await reply.value == Data("allow".utf8))
+        #expect(!server.submitAnswer(id, with: Data("again".utf8)))
         #expect(hungUp.withLock { $0 }.isEmpty)
     }
 
@@ -141,7 +124,7 @@ struct HookServerTests {
         clientClosed = true
         let reported = try await next(from: hangUpStream)
         #expect(reported == id)
-        #expect(!server.answer(id, with: Data("late".utf8)))
+        #expect(!server.submitAnswer(id, with: Data("late".utf8)))
     }
 
     @Test func secondServerCannotStealALiveSocket() throws {

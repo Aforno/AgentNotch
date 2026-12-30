@@ -1,5 +1,7 @@
 import AgentsNotchCore
+import Darwin
 import Foundation
+import os
 
 /// The on-disk shape of a provider's hook configuration.
 enum HookLayout {
@@ -119,13 +121,53 @@ actor HookInstaller {
         AgentProvider.allCases.filter(isDetected)
     }
 
+    private struct GrokInstallStamp: Equatable {
+        let inode: ino_t
+        let size: off_t
+        let mtimeSec: Int
+        let mtimeNsec: Int
+        let installed: Bool
+    }
+
+    private static let grokInstallCache = OSAllocatedUnfairLock(initialState: [String: GrokInstallStamp]())
+
+    /// Mtime-cached check for native Grok hooks, avoiding JSON reads on every duplicate compatibility hook.
+    static func isGrokInstalled(home: URL) -> Bool {
+        let url = AgentProvider.grok.hooksURL(home: home)
+        var info = stat()
+        guard stat(url.path, &info) == 0 else {
+            grokInstallCache.withLock { _ = $0.removeValue(forKey: url.path) }
+            return false
+        }
+        let inode = info.st_ino
+        let size = info.st_size
+        let mtimeSec = info.st_mtimespec.tv_sec
+        let mtimeNsec = info.st_mtimespec.tv_nsec
+        if let cached = grokInstallCache.withLock({ $0[url.path] }),
+           cached.inode == inode, cached.size == size,
+           cached.mtimeSec == mtimeSec, cached.mtimeNsec == mtimeNsec {
+            return cached.installed
+        }
+        let installed = (try? HookInstaller(home: home).isInstalled(.grok)) == true
+        let stamp = GrokInstallStamp(inode: inode, size: size, mtimeSec: mtimeSec, mtimeNsec: mtimeNsec, installed: installed)
+        grokInstallCache.withLock { cache in
+            if cache.count >= 32, cache[url.path] == nil { cache.removeAll(keepingCapacity: true) }
+            cache[url.path] = stamp
+        }
+        return installed
+    }
+
     /// Recognizes both legacy JSON escaping and the current installed commands.
     nonisolated func isInstalled(_ provider: AgentProvider) throws -> Bool {
         guard let data = try Self.readIfPresent(provider.hooksURL(home: home)) else { return false }
         if provider.hooks.layout == .plugin { return OpenCodePluginTemplate.isOwned(data) }
-        let root = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+        return hasOurHook(in: root, provider: provider)
+    }
+
+    private nonisolated func hasOurHook(in root: [String: Any], provider: AgentProvider) -> Bool {
         let key = provider.hooks.layout == .named ? "agentnotch" : "hooks"
-        guard let events = root?[key] as? [String: Any] else { return false }
+        guard let events = root[key] as? [String: Any] else { return false }
         return events.values.contains { value in
             (value as? [[String: Any]] ?? []).contains { group in
                 let handlers = group["hooks"] as? [[String: Any]] ?? [group]
@@ -140,20 +182,23 @@ actor HookInstaller {
         catch CocoaError.fileReadNoSuchFile { return nil }
     }
 
+    /// Copies the bundled relay once before refreshing multiple providers.
+    func prepareRelay() throws {
+        try copyRelay()
+    }
+
     func install(_ provider: AgentProvider, answering: Bool) throws {
         try copyRelay()
-        try write(provider, installing: true, answering: answering)
+        _ = try write(provider, installing: true, answering: answering, onlyIfInstalled: false, syncRelay: false)
     }
 
     func uninstall(_ provider: AgentProvider) throws {
-        try write(provider, installing: false, answering: false)
+        _ = try write(provider, installing: false, answering: false, onlyIfInstalled: false, syncRelay: false)
     }
 
-    /// Brings installed hooks and the relay up to date without installing anything new.
-    func refresh(_ provider: AgentProvider, answering: Bool) throws -> Bool {
-        guard try isInstalled(provider) else { return false }
-        try install(provider, answering: answering)
-        return true
+    /// Brings installed hooks and the relay up to date with a single read/parse per config file.
+    func refresh(_ provider: AgentProvider, answering: Bool, syncRelay: Bool = true) throws -> Bool {
+        try write(provider, installing: true, answering: answering, onlyIfInstalled: true, syncRelay: syncRelay)
     }
 
     private func copyRelay() throws {
@@ -165,18 +210,27 @@ actor HookInstaller {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: relay.path)
     }
 
-    private func write(_ provider: AgentProvider, installing: Bool, answering: Bool) throws {
+    private func write(
+        _ provider: AgentProvider, installing: Bool, answering: Bool, onlyIfInstalled: Bool, syncRelay: Bool
+    ) throws -> Bool {
         // Dotfile managers often symlink these; write through to the real file.
-        let url = provider.hooksURL(home: home).resolvingSymlinksInPath()
+        let hooksURL = provider.hooksURL(home: home)
+        let url = hooksURL.resolvingSymlinksInPath()
         let existing = try Self.readIfPresent(url)
         let updated: Data?
         if provider.hooks.layout == .plugin {
+            if onlyIfInstalled {
+                guard let existing, OpenCodePluginTemplate.isOwned(existing) else { return false }
+            }
             if let existing, !OpenCodePluginTemplate.isOwned(existing) {
-                guard installing else { return }
+                guard installing else { return false }
                 throw Failure.foreignPlugin(url.path)
             }
-            updated = installing ? OpenCodePluginTemplate.data(relayURL: relay, answering: answering) : nil
+            if syncRelay, installing { try copyRelay() }
+            let socketURL = home.appendingPathComponent(".agentnotch/agent.sock")
+            updated = installing ? OpenCodePluginTemplate.data(socketURL: socketURL, answering: answering) : nil
         } else {
+            if onlyIfInstalled, existing == nil { return false }
             var root: [String: Any] = [:]
             if let existing, !existing.isEmpty {
                 guard let object = (try? JSONSerialization.jsonObject(with: existing)) as? [String: Any] else {
@@ -184,13 +238,21 @@ actor HookInstaller {
                 }
                 root = object
             }
+            if onlyIfInstalled {
+                guard hasOurHook(in: root, provider: provider) else { return false }
+            }
+            if syncRelay, installing { try copyRelay() }
             let before = NSDictionary(dictionary: root)
             try configure(&root, provider: provider, installing: installing, answering: answering, path: url.path)
             // Leave the user's formatting alone when nothing of ours changed.
-            guard !before.isEqual(to: root) else { return }
+            guard !before.isEqual(to: root) else { return true }
             updated = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         }
         try Self.replace(at: url, original: existing, updated: updated)
+        if provider == .grok {
+            Self.grokInstallCache.withLock { _ = $0.removeValue(forKey: hooksURL.path) }
+        }
+        return true
     }
 
     /// Check the version read before the edit immediately before replacing or deleting it.
@@ -295,7 +357,7 @@ actor HookInstaller {
         let blocking = blocks ?? (answers && ["PermissionRequest", "Elicitation"].contains(event))
         let seconds = blocking ? 120 : provider == .codex && ["SessionEnd", "Interrupt"].contains(event) ? 3 : 5
         let timeout = provider == .geminiCLI ? seconds * 1_000 : seconds
-        let arguments = ["--provider", provider.rawValue] + (eventFlag ? ["--event", event] : []) + (answers ? ["--answer"] : [])
+        let arguments = ["--provider", provider.rawValue] + (eventFlag ? ["--event", event] : []) + (blocking ? ["--answer"] : [])
         if provider == .claudeCode {
             return ["type": "command", "command": relay.path, "args": arguments, "timeout": timeout, "async": !blocking]
         }

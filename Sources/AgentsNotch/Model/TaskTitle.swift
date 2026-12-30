@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Title cleanup shared by every provider: drop placeholders, markup tags,
 /// system prompts, and app housekeeping so only real task text reaches the UI.
@@ -12,7 +13,7 @@ enum TaskTitle {
 
     static func displayable(_ task: String?) -> String? {
         guard let text = task?.nonEmpty, text != untitled, !isHousekeeping(text) else { return nil }
-        let stripped = text.replacingOccurrences(of: #"\[Image #\d+\]"#, with: "", options: .regularExpression).nonEmpty
+        let stripped = text.replacing(/\[Image #\d+\]/, with: "").nonEmpty
         guard let stripped, !isMarkupTag(stripped), !stripped.lowercased().hasPrefix("you are ") else { return nil }
         return stripped
     }
@@ -37,17 +38,32 @@ enum TaskTitle {
     }
 
     private static func isMarkupTag(_ text: String) -> Bool {
-        text.range(of: #"^</?[A-Za-z][A-Za-z0-9_-]*(?:\s[^>]*)?>$"#, options: .regularExpression) != nil
+        text.wholeMatch(of: /<\/?[A-Za-z][A-Za-z0-9_-]*(?:\s[^>]*)?>/) != nil
     }
 }
 
 /// Display name for a working directory. Linked git worktrees resolve to the
 /// main repository name instead of the worktree folder.
 enum ProjectIdentity {
+    private static let cache = OSAllocatedUnfairLock(initialState: [String: String?]())
+    private static let maxCacheEntries = 512
+
     static func name(of directory: String?) -> String? {
         guard let path = directory?.nonEmpty.map({ ($0 as NSString).expandingTildeInPath }) else { return nil }
+        if let cached = cache.withLock({ $0[path] }) {
+            return cached
+        }
         let folder = URL(fileURLWithPath: path, isDirectory: true)
-        return repositoryName(forWorktree: folder) ?? folder.lastPathComponent.nonEmpty
+        let resolved = repositoryName(forWorktree: folder) ?? folder.lastPathComponent.nonEmpty
+        cache.withLock { entries in
+            if entries.count >= maxCacheEntries { entries.removeAll(keepingCapacity: true) }
+            entries[path] = resolved
+        }
+        return resolved
+    }
+
+    static func clearCache() {
+        cache.withLock { $0.removeAll(keepingCapacity: false) }
     }
 
     private static func repositoryName(forWorktree folder: URL) -> String? {

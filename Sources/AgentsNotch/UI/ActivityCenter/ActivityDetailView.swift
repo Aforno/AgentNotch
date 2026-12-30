@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// Everything known about one session: prompt, plan, workflows, relatives, files, and its event timeline.
-struct ActivityDetailView: View {
+struct ActivityDetailView: View, Equatable {
     let runtime: AppRuntime
     let session: AgentSession
     let onSelect: (String) -> Void
@@ -10,13 +10,19 @@ struct ActivityDetailView: View {
 
     private var store: SessionStore { runtime.store }
 
+    /// The reveal action writes through the same window's bindings across filter changes.
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.runtime === rhs.runtime && lhs.session == rhs.session
+    }
+
     private var relatives: [(label: String, session: AgentSession)] {
-        let parent = store.session(session.parentSessionId).map { ("Parent", $0) }
-        let children = store.sessions.filter { $0.parentSessionId == session.id }.map { ($0.role, $0) }
+        let parent = store.parent(of: session).map { ("Parent", $0) }
+        let children = store.children(of: session).map { ($0.role, $0) }
         return (parent.map { [$0] } ?? []) + children
     }
 
     var body: some View {
+        let groupRelatives = relatives
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 header
@@ -38,9 +44,9 @@ struct ActivityDetailView: View {
                 ForEach(session.workflows) { workflow in
                     StepList(title: workflow.title, trailing: workflow.status.title, steps: workflow.steps)
                 }
-                if !relatives.isEmpty {
-                    section("Agent group", count: relatives.count) {
-                        ForEach(relatives, id: \.session.id) { relative in
+                if !groupRelatives.isEmpty {
+                    section("Agent group", count: groupRelatives.count) {
+                        ForEach(groupRelatives, id: \.session.id) { relative in
                             Button { onSelect(relative.session.id) } label: {
                                 HStack(spacing: 9) {
                                     ProviderIcon(provider: relative.session.provider, size: 15)
@@ -117,19 +123,28 @@ struct ActivityDetailView: View {
                 Text(session.state.displayName).foregroundStyle(session.state.color)
                 Text("·").foregroundStyle(Palette.quaternaryText)
                 ElapsedLabel(since: session.updatedAt, phrased: true)
-                TimelineView(.animation(minimumInterval: 1, paused: !session.isActive)) { context in
-                    if let duration = Self.durationSummary(for: session, at: context.date) {
-                        HStack(spacing: 6) {
-                            Text("·").foregroundStyle(Palette.quaternaryText)
-                            Text(duration).monospacedDigit()
-                        }
+                if session.isActive {
+                    TimelineView(.periodic(from: session.startedAt, by: 1)) { context in
+                        durationLabel(at: context.date)
                     }
+                } else {
+                    durationLabel(at: session.completedAt ?? session.updatedAt)
                 }
             }
             .foregroundStyle(Palette.secondaryText)
             Text(session.activity).font(Fonts.body).foregroundStyle(Palette.secondaryText)
             if let cwd = session.cwd {
                 Label(cwd, systemImage: "folder").font(Fonts.mono).foregroundStyle(Palette.tertiaryText).textSelection(.enabled)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func durationLabel(at date: Date) -> some View {
+        if let duration = Self.durationSummary(for: session, at: date) {
+            HStack(spacing: 6) {
+                Text("·").foregroundStyle(Palette.quaternaryText)
+                Text(duration).monospacedDigit()
             }
         }
     }

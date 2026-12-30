@@ -1,3 +1,4 @@
+import AgentsNotchCore
 import Foundation
 
 /// Owns the generated OpenCode bridge source so provider configuration logic
@@ -11,49 +12,155 @@ enum OpenCodePluginTemplate {
             && source.contains("export const AgentNotchPlugin")
     }
 
-    static func data(relayURL: URL, answering: Bool = false) -> Data {
+    static func data(socketURL: URL = HookSocket.defaultURL, answering: Bool = false) -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .withoutEscapingSlashes
-        let encodedRelayPath = try? encoder.encode(relayURL.path)
-        let relayLiteral = encodedRelayPath.map { String(decoding: $0, as: UTF8.self) } ?? "\"\""
+        let encodedSocketPath = try? encoder.encode(socketURL.path)
+        let socketLiteral = encodedSocketPath.map { String(decoding: $0, as: UTF8.self) } ?? "\"\""
+        let encodedKeys = try? encoder.encode(HookRequest.environmentKeys.sorted())
+        let envKeysLiteral = encodedKeys.map { String(decoding: $0, as: UTF8.self) } ?? "[]"
         let answerLiteral = answering ? "true" : "false"
         let source = """
         \(marker)
         // Reinstall from Agent Notch instead of editing this generated bridge.
-        const relayPath = \(relayLiteral)
+        const socketPath = \(socketLiteral)
         const answering = \(answerLiteral)
+        const envKeys = \(envKeysLiteral)
+        const maxPayloadBytes = \(HookRequest.maximumPayloadBytes)
+        const answerTimeoutMs = \(HookRequest.answerTimeoutSeconds * 1_000)
+        const textEncoder = new TextEncoder()
+        const textDecoder = new TextDecoder()
 
-        const emit = async (payload) => {
-          if (!payload?.session_id) return
-          try {
-            const process = Bun.spawn([relayPath, "--provider", "opencode"], {
-              stdin: new Blob([JSON.stringify(payload)]),
-              stdout: "ignore",
-              stderr: "ignore",
-            })
-            await process.exited
-          } catch {
-            // Monitoring is passive and must never interrupt OpenCode.
+        const capturedEnvironment = () => {
+          const env = {}
+          for (const key of envKeys) {
+            const value = process.env[key]
+            if (typeof value === "string") env[key] = value
           }
+          return env
         }
 
-        const ask = async (payload) => {
-          if (!payload?.session_id) return null
+        const encodeFrame = (payload, answer) => {
           try {
-            const process = Bun.spawn([relayPath, "--provider", "opencode", "--answer"], {
-              stdin: new Blob([JSON.stringify(payload)]),
-              stdout: "pipe",
-              stderr: "ignore",
-            })
-            const text = await new Response(process.stdout).text()
-            await process.exited
-            const parsed = JSON.parse(text)
-            const behavior = parsed?.hookSpecificOutput?.decision?.behavior
-            return behavior === "allow" || behavior === "deny" ? behavior : null
+            const payloadBytes = textEncoder.encode(JSON.stringify(payload))
+            if (payloadBytes.byteLength > maxPayloadBytes) return null
+            const headerBytes = textEncoder.encode(JSON.stringify({
+              provider: "opencode",
+              answer,
+              parentPID: process.pid,
+              environment: capturedEnvironment(),
+            }))
+            if (headerBytes.byteLength > \(HookSocket.maximumHeaderBytes)) return null
+            const frame = new Uint8Array(9 + headerBytes.byteLength + payloadBytes.byteLength)
+            const view = new DataView(frame.buffer)
+            frame[0] = \(HookSocket.v2Magic)
+            view.setUint32(1, headerBytes.byteLength, false)
+            view.setUint32(5, payloadBytes.byteLength, false)
+            frame.set(headerBytes, 9)
+            frame.set(payloadBytes, 9 + headerBytes.byteLength)
+            return frame
           } catch {
+            // Non-JSON tool metadata must not interrupt OpenCode or change a permission decision.
             return null
           }
         }
+
+        // Send each session's frames in order. Never wait for a user's decision before sending
+        // the next hook: that hook may be a Stop that releases the outstanding permission.
+        const writes = new Map()
+        const send = async (payload, answer) => {
+          const session = payload?.session_id
+          if (!session) return null
+          // A queued submit must not appear newer than a later provider-stamped permission.
+          payload.timestamp ??= Date.now()
+          const frame = encodeFrame(payload, answer)
+          if (!frame) return null
+          const previous = writes.get(session)
+          let written
+          const pending = new Promise((resolve) => { written = resolve })
+          writes.set(session, pending)
+          const release = () => {
+            if (writes.get(session) === pending) writes.delete(session)
+            written()
+          }
+          if (previous) await previous
+
+          return new Promise((resolve) => {
+            let offset = 0
+            let settled = false
+            let totalBytes = 0
+            let activeSocket = null
+            const chunks = []
+            const finish = (value) => {
+              if (settled) return
+              settled = true
+              clearTimeout(timer)
+              release()
+              try { activeSocket?.end() } catch { /* already closed */ }
+              resolve(value)
+            }
+            let timer = setTimeout(() => finish(null), 3000)
+            const flush = (socket) => {
+              if (settled || offset === frame.byteLength) return
+              try {
+                while (offset < frame.byteLength) {
+                  const n = socket.write(frame.subarray(offset))
+                  if (n < 0) { finish(null); return }
+                  if (n === 0) return
+                  offset += n
+                }
+                release()
+                if (answer) {
+                  clearTimeout(timer)
+                  timer = setTimeout(() => finish(null), answerTimeoutMs)
+                } else {
+                  socket.unref()
+                  timer.unref?.()
+                }
+              } catch {
+                finish(null)
+              }
+            }
+            try {
+              Bun.connect({
+                unix: socketPath,
+                socket: {
+                  open(socket) {
+                    if (settled) { socket.end(); return }
+                    activeSocket = socket
+                    flush(socket)
+                  },
+                  drain: flush,
+                  data(_socket, chunk) {
+                    if (!answer) { finish(null); return }
+                    totalBytes += chunk.byteLength
+                    if (totalBytes > maxPayloadBytes) { finish(null); return }
+                    chunks.push(new Uint8Array(chunk))
+                  },
+                  close() {
+                    if (settled || !answer) { finish(null); return }
+                    try {
+                      const merged = new Uint8Array(totalBytes)
+                      let pos = 0
+                      for (const part of chunks) { merged.set(part, pos); pos += part.byteLength }
+                      const parsed = JSON.parse(textDecoder.decode(merged))
+                      const behavior = parsed?.hookSpecificOutput?.decision?.behavior
+                      finish(behavior === "allow" || behavior === "deny" ? behavior : null)
+                    } catch {
+                      finish(null)
+                    }
+                  },
+                  error() { finish(null) },
+                  connectError() { finish(null) },
+                },
+              }).catch(() => finish(null))
+            } catch {
+              finish(null)
+            }
+          })
+        }
+
+        const emit = (payload) => { void send(payload, false) }
 
         const textFromParts = (parts) => (parts ?? [])
           .filter((part) => part?.type === "text" && typeof part.text === "string")
@@ -71,7 +178,7 @@ enum OpenCodePluginTemplate {
 
             switch (event?.type) {
               case "session.created":
-                await emit({
+                emit({
                   session_id: sessionID,
                   cwd,
                   hook_event_name: "SessionStart",
@@ -81,14 +188,14 @@ enum OpenCodePluginTemplate {
                 break
               case "session.status":
                 if (properties.status?.type === "busy") {
-                  await emit({ session_id: sessionID, cwd, hook_event_name: "UserPromptSubmit" })
+                  emit({ session_id: sessionID, cwd, hook_event_name: "UserPromptSubmit" })
                 }
                 break
               case "session.idle":
-                await emit({ session_id: sessionID, cwd, hook_event_name: "Stop" })
+                emit({ session_id: sessionID, cwd, hook_event_name: "Stop" })
                 break
               case "session.error":
-                await emit({
+                emit({
                   session_id: sessionID,
                   cwd,
                   hook_event_name: "StopFailure",
@@ -97,7 +204,7 @@ enum OpenCodePluginTemplate {
                 break
               case "permission.replied":
                 const permissionReply = properties.reply ?? properties.response
-                await emit({
+                emit({
                   session_id: sessionID,
                   cwd,
                   hook_event_name: permissionReply === "reject" || permissionReply === "deny"
@@ -106,7 +213,7 @@ enum OpenCodePluginTemplate {
                 })
                 break
               case "question.asked":
-                await emit({
+                emit({
                   session_id: sessionID,
                   cwd,
                   hook_event_name: "Notification",
@@ -116,11 +223,11 @@ enum OpenCodePluginTemplate {
                 break
               case "question.replied":
               case "question.rejected":
-                await emit({ session_id: sessionID, cwd, hook_event_name: "UserPromptSubmit" })
+                emit({ session_id: sessionID, cwd, hook_event_name: "UserPromptSubmit" })
                 break
               case "message.part.updated":
                 if (properties.part?.type === "tool" && properties.part.state?.status === "error") {
-                  await emit({
+                  emit({
                     session_id: sessionID ?? properties.part.sessionID,
                     cwd,
                     hook_event_name: "PostToolUseFailure",
@@ -134,7 +241,7 @@ enum OpenCodePluginTemplate {
             }
           },
           "chat.message": async (input, output) => {
-            await emit({
+            emit({
               session_id: input.sessionID,
               cwd: directory,
               hook_event_name: "UserPromptSubmit",
@@ -151,14 +258,14 @@ enum OpenCodePluginTemplate {
               timestamp: input.time?.created,
             }
             if (answering && output) {
-              const decision = await ask(payload)
+              const decision = await send(payload, true)
               if (decision) output.status = decision
               return
             }
-            await emit(payload)
+            emit(payload)
           },
           "tool.execute.before": async (input, output) => {
-            await emit({
+            emit({
               session_id: input.sessionID,
               cwd: directory,
               hook_event_name: "PreToolUse",
@@ -167,7 +274,7 @@ enum OpenCodePluginTemplate {
             })
           },
           "tool.execute.after": async (input) => {
-            await emit({
+            emit({
               session_id: input.sessionID,
               cwd: directory,
               hook_event_name: "PostToolUse",
