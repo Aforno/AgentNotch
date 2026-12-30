@@ -71,17 +71,25 @@ struct ActivityQuery: Equatable {
 
     /// Matches every filter except status, so the header counts match the list their chips produce.
     func matchesContext(_ session: AgentSession, in group: SessionGroup, now: Date = Date(), calendar: Calendar = .current) -> Bool {
-        let needle = search.nonEmpty ?? ""
+        let needle = search.nonEmpty.map(ActivitySearchNeedle.init)
         let dateCutoff = date.cutoff(now: now, calendar: calendar)
         let projectMatches = project.map { $0 == Self.projectKey(group.root) } ?? true
-        return matchesContext(session, projectMatches: projectMatches, dateCutoff: dateCutoff, needle: needle)
+        return matchesContext(session, projectMatches: projectMatches, dateCutoff: dateCutoff, needle: needle, searchIndex: nil)
     }
 
-    fileprivate func matchesContext(_ session: AgentSession, projectMatches: Bool, dateCutoff: Date?, needle: String) -> Bool {
-        projectMatches
-            && (provider.map { $0 == session.provider } ?? true)
-            && (dateCutoff.map { session.updatedAt >= $0 } ?? true)
-            && (needle.isEmpty || Self.matchesSearch(session, needle: needle))
+    fileprivate func matchesContext(
+        _ session: AgentSession,
+        projectMatches: Bool,
+        dateCutoff: Date?,
+        needle: ActivitySearchNeedle?,
+        searchIndex: ActivitySearchIndex?
+    ) -> Bool {
+        guard projectMatches,
+              provider.map({ $0 == session.provider }) ?? true,
+              dateCutoff.map({ session.updatedAt >= $0 }) ?? true else { return false }
+        guard let needle else { return true }
+        if let searchIndex { return searchIndex.matches(session, needle: needle) }
+        return Self.matchesSearch(session, needle: needle)
     }
 
     func matches(_ session: AgentSession, in group: SessionGroup, now: Date = Date(), calendar: Calendar = .current) -> Bool {
@@ -94,13 +102,14 @@ struct ActivityQuery: Equatable {
     }
 
     /// Single-pass filter returning grouped project sections, context-only root IDs, and header counts.
-    fileprivate func filterGroups(
+    func filterGroups(
         _ groups: [SessionGroup],
         now: Date = Date(),
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        searchIndex: ActivitySearchIndex? = nil
     ) -> (sections: [ProjectSection], contextOnly: Set<String>, activeCount: Int, attentionCount: Int) {
         let dateCutoff = date.cutoff(now: now, calendar: calendar)
-        let needle = search.nonEmpty ?? ""
+        let needle = search.nonEmpty.map(ActivitySearchNeedle.init)
         var groupedMatches: [String: [SessionGroup]] = [:]
         var contextOnly = Set<String>()
         var activeCount = 0
@@ -114,7 +123,10 @@ struct ActivityQuery: Equatable {
             var rootMatched = false
 
             for (offset, member) in group.members.enumerated() {
-                let inContext = matchesContext(member, projectMatches: projectMatches, dateCutoff: dateCutoff, needle: needle)
+                let inContext = matchesContext(
+                    member, projectMatches: projectMatches, dateCutoff: dateCutoff,
+                    needle: needle, searchIndex: searchIndex
+                )
                 if inContext {
                     if member.isActive { activeCount += 1 }
                     if member.state == .waitingForUser { attentionCount += 1 }
@@ -142,21 +154,26 @@ struct ActivityQuery: Equatable {
 
     /// Short-circuit field search avoiding full array/string concatenation per session.
     static func matchesSearch(_ session: AgentSession, needle: String) -> Bool {
-        if session.task.localizedCaseInsensitiveContains(needle)
-            || session.activity.localizedCaseInsensitiveContains(needle)
-            || (session.projectName?.localizedCaseInsensitiveContains(needle) == true)
-            || (session.cwd?.localizedCaseInsensitiveContains(needle) == true)
-            || session.provider.displayName.localizedCaseInsensitiveContains(needle)
-            || (session.agentRole?.localizedCaseInsensitiveContains(needle) == true)
-            || (session.plan?.title?.localizedCaseInsensitiveContains(needle) == true) {
+        guard !needle.isEmpty else { return false }
+        return matchesSearch(session, needle: ActivitySearchNeedle(needle))
+    }
+
+    static func matchesSearch(_ session: AgentSession, needle: ActivitySearchNeedle) -> Bool {
+        if needle.matches(field: session.task)
+            || needle.matches(field: session.activity)
+            || session.projectName.map({ needle.matches(field: $0) }) == true
+            || session.cwd.map({ needle.matches(field: $0) }) == true
+            || needle.matches(field: session.provider.displayName)
+            || session.agentRole.map({ needle.matches(field: $0) }) == true
+            || session.plan?.title.map({ needle.matches(field: $0) }) == true {
             return true
         }
-        if session.recentFiles.contains(where: { $0.localizedCaseInsensitiveContains(needle) }) { return true }
-        if session.events.contains(where: { $0.activity.localizedCaseInsensitiveContains(needle) }) { return true }
-        if session.plan?.steps.contains(where: { $0.title.localizedCaseInsensitiveContains(needle) }) == true { return true }
+        if session.recentFiles.contains(where: { needle.matches(field: $0) }) { return true }
+        if session.events.contains(where: { needle.matches(field: $0.activity) }) { return true }
+        if session.plan?.steps.contains(where: { needle.matches(field: $0.title) }) == true { return true }
         for workflow in session.workflows {
-            if workflow.title.localizedCaseInsensitiveContains(needle)
-                || workflow.steps.contains(where: { $0.title.localizedCaseInsensitiveContains(needle) }) {
+            if needle.matches(field: workflow.title)
+                || workflow.steps.contains(where: { needle.matches(field: $0.title) }) {
                 return true
             }
         }
@@ -264,9 +281,10 @@ struct ActivitySnapshot {
         expanded: Set<String> = [],
         collapsedMatches: Set<String> = [],
         now: Date = Date(),
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        searchIndex: ActivitySearchIndex? = nil
     ) {
-        let filtered = query.filterGroups(userGroups, now: now, calendar: calendar)
+        let filtered = query.filterGroups(userGroups, now: now, calendar: calendar, searchIndex: searchIndex)
         let rows = ActivityRows(
             sections: filtered.sections,
             contextOnly: filtered.contextOnly,
@@ -296,97 +314,5 @@ struct ActivitySnapshot {
         self.projectKeys = resolvedProjectKeys
         sessionIDs = ids
         sessionByID = byID
-    }
-}
-
-/// Two-level memoization cache for Activity Center:
-/// 1. Store-derived `userGroups`, `projects`, and `visibleSessionCount` recompute only when `store.groups` changes.
-/// 2. Query-derived `rows` and header counts recompute only when store groups or filter/disclosure inputs change.
-@MainActor
-final class ActivityCenterCache {
-    private struct QueryKey: Equatable {
-        let query: ActivityQuery
-        let grouped: Bool
-        let expanded: Set<String>
-        let collapsedMatches: Set<String>
-        let dateBucket: Int?
-    }
-
-    /// Monotonic `store.version` when keyed by `SessionStore`, or CoW buffer fallback for standalone callers.
-    private var lastVersion: UInt64?
-    private var lastRawGroups: [SessionGroup]?
-    private var cachedUserGroups: [SessionGroup] = []
-    private var cachedVisibleSessionCount = 0
-    private var cachedProjects: [ActivityProjectOption] = []
-    private var cachedProjectKeys: [String] = []
-
-    private var lastQueryKey: QueryKey?
-    private var cachedSnapshot: ActivitySnapshot?
-
-    private(set) var groupsComputations = 0
-    private(set) var snapshotComputations = 0
-
-    func snapshot(
-        for rawGroups: [SessionGroup], version: UInt64? = nil, query: ActivityQuery, grouped: Bool,
-        expanded: Set<String>, collapsedMatches: Set<String>, now: Date = Date(), calendar: Calendar = .current
-    ) -> ActivitySnapshot {
-        let sameGroups: Bool = if let version {
-            lastVersion == version
-        } else {
-            lastVersion == nil && (lastRawGroups.map { Self.isSameBuffer($0, rawGroups) } ?? false)
-        }
-        if !sameGroups {
-            groupsComputations += 1
-            lastVersion = version
-            lastRawGroups = version == nil ? rawGroups : nil
-            let userGroups = rawGroups.filter { !$0.root.isInternalHelper }
-            cachedUserGroups = userGroups
-            cachedVisibleSessionCount = userGroups.reduce(0) { total, group in
-                total + group.members.count { !$0.isInternalHelper }
-            }
-            let projects = ActivityQuery.projects(from: userGroups)
-            cachedProjects = projects
-            cachedProjectKeys = projects.map(\.key)
-            cachedSnapshot = nil
-        }
-
-        let dateBucket: Int? = switch query.date {
-        case .all: nil
-        case .today: Int(calendar.startOfDay(for: now).timeIntervalSinceReferenceDate)
-        case .week: Int(now.timeIntervalSinceReferenceDate / 60)
-        }
-        let queryKey = QueryKey(
-            query: query,
-            grouped: grouped,
-            expanded: expanded,
-            collapsedMatches: collapsedMatches,
-            dateBucket: dateBucket
-        )
-        if sameGroups, lastQueryKey == queryKey, let cachedSnapshot {
-            return cachedSnapshot
-        }
-
-        snapshotComputations += 1
-        let snapshot = ActivitySnapshot(
-            userGroups: cachedUserGroups,
-            visibleSessionCount: cachedVisibleSessionCount,
-            projects: cachedProjects,
-            projectKeys: cachedProjectKeys,
-            query: query,
-            grouped: grouped,
-            expanded: expanded,
-            collapsedMatches: collapsedMatches,
-            now: now,
-            calendar: calendar
-        )
-        lastQueryKey = queryKey
-        cachedSnapshot = snapshot
-        return snapshot
-    }
-
-    private static func isSameBuffer(_ lhs: [SessionGroup], _ rhs: [SessionGroup]) -> Bool {
-        guard lhs.count == rhs.count else { return false }
-        if lhs.isEmpty { return true }
-        return lhs.withUnsafeBufferPointer(\.baseAddress) == rhs.withUnsafeBufferPointer(\.baseAddress)
     }
 }

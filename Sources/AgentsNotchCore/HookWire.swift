@@ -231,7 +231,7 @@ public enum HookSocket {
             do {
                 guard try withAddress(url.path, { bind(fd, $0, $1) }) == 0 else { throw Failure.system("bind", errno) }
                 var info = stat()
-                guard lstat(url.path, &info) == 0, chmod(url.path, 0o600) == 0, Darwin.listen(fd, 16) == 0 else {
+                guard lstat(url.path, &info) == 0, chmod(url.path, 0o600) == 0, Darwin.listen(fd, SOMAXCONN) == 0 else {
                     throw Failure.system("listen", errno)
                 }
                 return Listener(descriptor: fd, lock: lock, url: url, inode: info.st_ino)

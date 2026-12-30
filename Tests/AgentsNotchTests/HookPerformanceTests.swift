@@ -254,4 +254,33 @@ struct HookPerformanceTests {
         let all = received.withLock { $0 }
         #expect(all.count == 2 && all.allSatisfy { $0.provider == "opencode" && $0.parentPID > 0 })
     }
+
+    @Test func hookServerHandlesHundredConnectionBurstWithoutDrops() async throws {
+        let dir = tempDir("burst"); let sock = dir.appendingPathComponent("agent.sock")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let received = OSAllocatedUnfairLock(initialState: 0)
+        let server = HookServer(url: sock, handler: { _ in
+            received.withLock { $0 += 1 }
+            return (.reply(Data("{}\n".utf8)), {})
+        }, onHangUp: { _ in })
+        try server.start(); defer { server.stop() }
+
+        let total = 100
+        let succeeded = await withTaskGroup(of: Bool.self, returning: Int.self) { group in
+            for idx in 0..<total {
+                group.addTask {
+                    let req = HookRequest(
+                        provider: "opencode", event: "PreToolUse", answer: false, parentPID: 0,
+                        environment: [:], payload: Data("{\"session_id\":\"b\(idx)\"}".utf8)
+                    )
+                    return HookSocket.send(req, to: sock, timeout: 2) == Data("{}\n".utf8)
+                }
+            }
+            var ok = 0
+            for await result in group where result { ok += 1 }
+            return ok
+        }
+        #expect(succeeded == total)
+        #expect(received.withLock { $0 } == total)
+    }
 }

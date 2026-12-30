@@ -52,11 +52,16 @@ struct ProviderContext {
         return context
     }
 
-    private struct CodexIndexEntry { var stamp: FileStamp; var syncedOffset: UInt64; var titles: [String: String] }
+    private enum CachedCodexTitle {
+        case title(String), absent
+        var value: String? { if case let .title(value) = self { value } else { nil } }
+    }
+    private struct CodexIndexEntry { var stamp: FileStamp; var syncedOffset: UInt64; var titles: [String: CachedCodexTitle] }
     private static let maxCodexIndexTail: UInt64 = 8 << 20
+    private static let maxCodexIncrementalDelta: UInt64 = 64 << 10
     private static let codexIndexCache = OSAllocatedUnfairLock(initialState: [String: CodexIndexEntry]())
 
-    /// Incremental append-only cache over the last 8 MiB of `session_index.jsonl`.
+    /// Lazy per-session-ID cache with O(1) warm hits/misses and incremental tail updates over `session_index.jsonl`.
     static func codexTitle(_ sessionId: String, home: URL) -> String? {
         guard !sessionId.isEmpty, !sessionId.contains("/"), !sessionId.contains("\n") else { return nil }
         let url = home.appendingPathComponent("session_index.jsonl")
@@ -64,34 +69,73 @@ struct ProviderContext {
             codexIndexCache.withLock { _ = $0.removeValue(forKey: url.path) }; return nil
         }
         let cached = codexIndexCache.withLock { $0[url.path] }
-        if let cached, cached.stamp == stamp { return cached.titles[sessionId] }
+        if let cached, cached.stamp == stamp {
+            if let hit = cached.titles[sessionId] { return hit.value }
+            guard let scanned = scanCodexIndexBackward(url, size: stamp.size, sessionId: sessionId) else { return nil }
+            let entry: CachedCodexTitle = scanned.title.map(CachedCodexTitle.title) ?? .absent
+            storeCodexIndex(path: url.path, stamp: stamp, syncedOffset: scanned.syncedOffset, updates: [sessionId: entry])
+            return scanned.title
+        }
 
-        // Incremental append when same inode grew within the tail window.
+        // Incremental append when same inode grew within the delta window: parse only the newly appended tail.
         if let cached, cached.stamp.inode == stamp.inode, stamp.size > cached.stamp.size,
-           stamp.size >= cached.syncedOffset, stamp.size - cached.syncedOffset <= maxCodexIndexTail,
+           stamp.size >= cached.syncedOffset, stamp.size - cached.syncedOffset <= maxCodexIncrementalDelta,
            let delta = readSlice(url, offset: cached.syncedOffset, count: Int(stamp.size - cached.syncedOffset)) {
             var titles = cached.titles
             let nextOffset = parseCodexIndexLines(delta, baseOffset: cached.syncedOffset, into: &titles)
-            storeCodexIndex(path: url.path, entry: CodexIndexEntry(stamp: stamp, syncedOffset: nextOffset, titles: titles))
-            return titles[sessionId]
+            if let hit = titles[sessionId] {
+                storeCodexIndex(path: url.path, stamp: stamp, syncedOffset: nextOffset, updates: titles)
+                return hit.value
+            }
+            guard let scanned = scanCodexIndexBackward(url, size: stamp.size, sessionId: sessionId) else { return nil }
+            titles[sessionId] = scanned.title.map(CachedCodexTitle.title) ?? .absent
+            storeCodexIndex(path: url.path, stamp: stamp, syncedOffset: max(nextOffset, scanned.syncedOffset), updates: titles)
+            return scanned.title
         }
 
-        // Full tail reload (first read, rotation, truncation, or same-size rewrite).
-        let length = min(stamp.size, maxCodexIndexTail); let tailStart = stamp.size - length
-        guard var data = readSlice(url, offset: tailStart, count: Int(length)) else { return nil }
-        var effectiveStart = tailStart
-        if length < stamp.size {
-            let trimmed = data.drop(while: { $0 == 0x0A }).drop(while: { $0 != 0x0A })
-            effectiveStart += UInt64(trimmed.startIndex - data.startIndex); data = Data(trimmed)
-        }
-        var titles: [String: String] = [:]
-        let nextOffset = parseCodexIndexLines(data, baseOffset: effectiveStart, into: &titles)
-        storeCodexIndex(path: url.path, entry: CodexIndexEntry(stamp: stamp, syncedOffset: nextOffset, titles: titles))
-        return titles[sessionId]
+        // Cold read, rotation, truncation, same-size rewrite, or large jump: backward byte scan for `sessionId` only.
+        guard let scanned = scanCodexIndexBackward(url, size: stamp.size, sessionId: sessionId) else { return nil }
+        let entry: CachedCodexTitle = scanned.title.map(CachedCodexTitle.title) ?? .absent
+        storeCodexIndex(path: url.path, stamp: stamp, syncedOffset: scanned.syncedOffset, updates: [sessionId: entry])
+        return scanned.title
     }
 
-    private static func storeCodexIndex(path: String, entry: CodexIndexEntry) {
-        codexIndexCache.withLock { if $0.count >= 16, $0[path] == nil { $0.removeAll(keepingCapacity: true) }; $0[path] = entry }
+    private static func storeCodexIndex(path: String, stamp: FileStamp, syncedOffset: UInt64, updates: [String: CachedCodexTitle]) {
+        codexIndexCache.withLock { cache in
+            if cache.count >= 16, cache[path] == nil { cache.removeAll(keepingCapacity: true) }
+            if var existing = cache[path], existing.stamp == stamp {
+                if existing.titles.count >= 512 { existing.titles.removeAll(keepingCapacity: true) }
+                for (key, value) in updates { existing.titles[key] = value }
+                existing.syncedOffset = max(existing.syncedOffset, syncedOffset)
+                cache[path] = existing
+                return
+            }
+            let bounded = updates.count > 512
+                ? Dictionary(uniqueKeysWithValues: updates.prefix(512).map { ($0.key, $0.value) })
+                : updates
+            cache[path] = CodexIndexEntry(stamp: stamp, syncedOffset: syncedOffset, titles: bounded)
+        }
+    }
+
+    private static func scanCodexIndexBackward(_ url: URL, size: UInt64, sessionId: String) -> (title: String?, syncedOffset: UInt64)? {
+        let length = min(size, maxCodexIndexTail); let tailStart = size - length
+        guard let data = readSlice(url, offset: tailStart, count: Int(length)) else { return nil }
+        var remaining: Data; let effectiveStart: UInt64
+        if length < size {
+            remaining = data.drop(while: { $0 == 0x0A }).drop(while: { $0 != 0x0A })
+            effectiveStart = tailStart + UInt64(remaining.startIndex - data.startIndex)
+        } else {
+            remaining = data; effectiveStart = tailStart
+        }
+        let syncedOffset = remaining.lastIndex(of: 0x0A).map { tailStart + UInt64($0 - data.startIndex + 1) } ?? effectiveStart
+        let needle = Data(sessionId.utf8)
+        while let match = remaining.range(of: needle, options: .backwards) {
+            let start = remaining[..<match.lowerBound].lastIndex(of: 0x0A).map { $0 + 1 } ?? remaining.startIndex
+            let stop = remaining[match.upperBound...].firstIndex(of: 0x0A) ?? remaining.endIndex
+            let line = remaining[start..<stop]; remaining = remaining[..<start]
+            if let parsed = parseCodexIndexRecord(line), parsed.id == sessionId { return (parsed.title, syncedOffset) }
+        }
+        return (nil, syncedOffset)
     }
 
     private static func readSlice(_ url: URL, offset: UInt64, count: Int) -> Data? {
@@ -102,22 +146,28 @@ struct ProviderContext {
         return try? file.read(upToCount: count)
     }
 
-    /// Parses JSONL lines forward, returning the byte offset right after the last `\n`.
-    private static func parseCodexIndexLines(_ data: Data, baseOffset: UInt64, into titles: inout [String: String]) -> UInt64 {
+    /// Parses newly appended JSONL lines forward, returning the byte offset right after the last `\n`.
+    private static func parseCodexIndexLines(_ data: Data, baseOffset: UInt64, into titles: inout [String: CachedCodexTitle]) -> UInt64 {
         var cursor = data.startIndex; var lastNewlineEnd = baseOffset
         while cursor < data.endIndex {
             let newline = data[cursor...].firstIndex(of: 0x0A)
             if let newline { lastNewlineEnd = baseOffset + UInt64(newline - data.startIndex + 1) }
             let line = data[cursor..<(newline ?? data.endIndex)]
             cursor = newline.map { $0 + 1 } ?? data.endIndex
-            guard line.count >= 2, line.count <= 65_536, let brace = line.firstIndex(of: 0x7B),
-                  let object = (try? JSONSerialization.jsonObject(with: Data(line[brace...]))) as? [String: Any],
-                  let id = object["id"] as? String,
-                  let rawTitle = (object["thread_name"] as? String) ?? (object["threadName"] as? String),
-                  let title = TaskTitle.displayable(rawTitle) else { continue }
-            titles[id] = title
+            if let parsed = parseCodexIndexRecord(line) { titles[parsed.id] = .title(parsed.title) }
         }
         return lastNewlineEnd
+    }
+
+    private static func parseCodexIndexRecord(_ line: Data.SubSequence) -> (id: String, title: String)? {
+        guard line.count >= 2, line.count <= 65_536 else { return nil }
+        let trimmed = line.drop(while: { $0 == 0x20 || $0 == 0x09 || $0 == 0x0D })
+        guard trimmed.first == 0x7B,
+              let object = (try? JSONSerialization.jsonObject(with: Data(trimmed))) as? [String: Any],
+              let id = object["id"] as? String,
+              let rawTitle = (object["thread_name"] as? String) ?? (object["threadName"] as? String),
+              let title = TaskTitle.displayable(rawTitle) else { return nil }
+        return (id, title)
     }
 
     private struct CodexTurn: Hashable { let session: String; let turn: String; let path: String }
@@ -308,66 +358,6 @@ struct ProviderContext {
     }
 
     private static func readJSON(_ url: URL) -> JSONValue? { (try? Data(contentsOf: url)).flatMap(JSONValue.decode(from:)) }
-}
-
-/// Reads another process's identity through libproc and sysctl.
-enum ProcessInfoReader {
-    /// The hook's agent, past any short-lived `$SHELL -c` wrapper (Cursor),
-    /// plus the terminal hints from the hook's environment.
-    static func origin(parentPID: Int32, environment: [String: String]) -> AgentOrigin? {
-        var pid = parentPID
-        var resolved = bsdInfo(pid)
-        for _ in 0..<2 {
-            guard let info = resolved, ["sh", "bash", "zsh", "dash", "fish", "ksh"].contains(command(info)),
-                  info.pbi_ppid > 1 else { break }
-            pid = Int32(info.pbi_ppid)
-            resolved = bsdInfo(pid)
-        }
-        let program = environment["TERM_PROGRAM"]?.nonEmpty
-        let tmuxSocket = environment["TMUX"]?.split(separator: ",", maxSplits: 1).first.map(String.init)?.nonEmpty
-        let startedAt = resolved.map { Date(timeIntervalSince1970: TimeInterval($0.pbi_start_tvsec) + TimeInterval($0.pbi_start_tvusec) / 1e6) }
-        let origin = AgentOrigin(
-            bundleIdentifier: environment["AGENTS_NOTCH_BUNDLE_IDENTIFIER"]?.nonEmpty
-                ?? environment["__CFBundleIdentifier"]?.nonEmpty
-                ?? program.flatMap { AgentOrigin.terminalPrograms[$0.lowercased()] },
-            processIdentifier: pid > 0 ? pid : nil, processStartedAt: startedAt, terminalProgram: program,
-            terminalSessionIdentifier: ["TERM_SESSION_ID", "ITERM_SESSION_ID", "WEZTERM_PANE", "KITTY_WINDOW_ID"]
-                .lazy.compactMap { environment[$0]?.nonEmpty }.first,
-            tmuxPane: environment["TMUX_PANE"]?.nonEmpty, tmuxSocket: tmuxSocket,
-            kittyListenOn: environment["KITTY_LISTEN_ON"]?.nonEmpty,
-            tty: environment["TTY"]?.nonEmpty ?? resolved.flatMap { ttyPath($0.e_tdev) }
-        )
-        return origin == AgentOrigin() ? nil : origin
-    }
-
-    static func startedAt(_ pid: Int32) -> Date? {
-        bsdInfo(pid).map { Date(timeIntervalSince1970: TimeInterval($0.pbi_start_tvsec) + TimeInterval($0.pbi_start_tvusec) / 1e6) }
-    }
-
-    /// The process's argv, or nil when it is gone or unreadable.
-    static func arguments(_ pid: Int32) -> [String]? {
-        var mib = [CTL_KERN, KERN_PROCARGS2, pid]; var size = 0
-        guard pid > 0, sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 4 else { return nil }
-        var buffer = [UInt8](repeating: 0, count: size)
-        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0 else { return nil }
-        let argc = buffer.withUnsafeBytes { Int($0.loadUnaligned(as: Int32.self)) }
-        let strings = buffer[4..<size].split(separator: 0).map { String(decoding: $0, as: UTF8.self) }
-        return Array(strings.dropFirst().prefix(argc))
-    }
-
-    private static func ttyPath(_ device: UInt32) -> String? {
-        guard device != 0, device != .max, let name = devname(dev_t(device), S_IFCHR) else { return nil }
-        return "/dev/" + String(cString: name)
-    }
-
-    private static func command(_ info: proc_bsdinfo) -> String {
-        withUnsafeBytes(of: info.pbi_comm) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
-    }
-
-    private static func bsdInfo(_ pid: Int32) -> proc_bsdinfo? {
-        var info = proc_bsdinfo(); let size = Int32(MemoryLayout<proc_bsdinfo>.size)
-        return pid > 0 && proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size ? info : nil
-    }
 }
 
 extension HookMapper {

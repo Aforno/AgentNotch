@@ -137,6 +137,44 @@ struct HookPipelineCacheTests {
         #expect(ProviderContext.codexTitle("s4", home: dir) == "Rotated")
     }
 
+    @Test func codexTitleLazyColdMissAndAppendUpdateAcrossLargeIndex() throws {
+        let dir = tempDir("codexlazy")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let index = dir.appendingPathComponent("session_index.jsonl")
+
+        var blob = Data()
+        blob.reserveCapacity(1_500_000)
+        blob.append(Data("{\"id\":\"early-session\",\"thread_name\":\"Early Title\"}\n".utf8))
+        let filler = Data("{\"id\":\"other-session-0000\",\"thread_name\":\"Unrelated thread entry with padding text\"}\n".utf8)
+        for _ in 0..<15_000 { blob.append(filler) }
+        try blob.write(to: index)
+
+        // Cold untitled miss scans bytes without parsing unrelated JSON lines, then caches nil.
+        #expect(ProviderContext.codexTitle("live-session", home: dir) == nil)
+        #expect(ProviderContext.codexTitle("live-session", home: dir) == nil)
+        // A second session queried on the same unchanged file preserves the first cached entry.
+        #expect(ProviderContext.codexTitle("early-session", home: dir) == "Early Title")
+        #expect(ProviderContext.codexTitle("live-session", home: dir) == nil)
+
+        // Appending a usable title resolves the previously cached miss incrementally; unusable titles don't clobber.
+        let handle = try FileHandle(forWritingTo: index)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data("{\"id\":\"live-session\",\"thread_name\":\"Real Title\"}\n".utf8))
+        try handle.write(contentsOf: Data("{\"id\":\"early-session\",\"thread_name\":\"Untitled task\"}\n".utf8))
+        try handle.close()
+        #expect(ProviderContext.codexTitle("live-session", home: dir) == "Real Title")
+        #expect(ProviderContext.codexTitle("early-session", home: dir) == "Early Title")
+
+        // Appending > 64 KiB at once still finds newly appended titles via backward scan.
+        let jump = try FileHandle(forWritingTo: index)
+        try jump.seekToEnd()
+        for _ in 0..<1_000 { try jump.write(contentsOf: filler) }
+        try jump.write(contentsOf: Data("{\"id\":\"live-session\",\"thread_name\":\"After Jump\"}\n".utf8))
+        try jump.close()
+        #expect(ProviderContext.codexTitle("live-session", home: dir) == "After Jump")
+    }
+
     @Test func codexReviewerNegativeCachePicksUpAppendedTurnContext() throws {
         let dir = tempDir("codexrev")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
