@@ -11,8 +11,8 @@ struct ActivityDetailView: View {
     private var store: SessionStore { runtime.store }
 
     private var relatives: [(label: String, session: AgentSession)] {
-        let parent = session.parentSessionId.flatMap { store.session($0) }.map { ("Parent", $0) }
-        let children = store.sessions.filter { $0.parentSessionId == session.id }.map { ($0.role, $0) }
+        let parent = store.parent(of: session).map { ("Parent", $0) }
+        let children = store.children(of: session).map { ($0.role, $0) }
         return (parent.map { [$0] } ?? []) + children
     }
 

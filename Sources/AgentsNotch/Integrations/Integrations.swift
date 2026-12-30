@@ -93,8 +93,22 @@ final class Integrations {
     /// Rewrites installed hooks for the current relay and answer mode.
     func refreshAll(answering: Bool) async {
         await refreshDetected()
+        var relayError: Error?
+        if !detected.isEmpty {
+            do { try await installer.prepareRelay() }
+            catch { relayError = error }
+        }
         for provider in AgentProvider.allCases {
-            await run(provider) { try await $0.refresh(provider, answering: answering) }
+            await run(provider) { installer in
+                if let relayError {
+                    let installed = try await Task.detached(priority: .utility) {
+                        try installer.isInstalled(provider)
+                    }.value
+                    if installed { throw relayError }
+                    return false
+                }
+                return try await installer.refresh(provider, answering: answering, syncRelay: false)
+            }
         }
     }
 

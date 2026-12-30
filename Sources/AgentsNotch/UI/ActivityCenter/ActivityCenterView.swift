@@ -51,9 +51,9 @@ struct ActivityCenterView: View {
 
     var body: some View {
         let currentQuery = query
-        let rawGroups = store.groups
         let snapshot = cache.snapshot(
-            for: rawGroups,
+            for: store.userGroups,
+            version: store.version,
             query: currentQuery,
             grouped: grouped,
             expanded: expanded,
@@ -98,7 +98,10 @@ struct ActivityCenterView: View {
             let hadCollapsed = !collapsedMatches.isEmpty
             if hadCollapsed { collapsedMatches.removeAll() }
             let updated = hadCollapsed
-                ? cache.snapshot(for: store.groups, query: currentQuery, grouped: grouped, expanded: expanded, collapsedMatches: [])
+                ? cache.snapshot(
+                    for: store.userGroups, version: store.version, query: currentQuery,
+                    grouped: grouped, expanded: expanded, collapsedMatches: []
+                )
                 : snapshot
             selection = updated.rows.preferredSelection(keeping: selection)
         }

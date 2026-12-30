@@ -65,8 +65,11 @@ struct Spinner: NSViewRepresentable {
         private var wantsAnimation = false
         private var isScreenAsleep = false
         private var isWindowOccluded = false
+        // Owned on @MainActor; removed in deinit when the spinner view tears down.
         private nonisolated(unsafe) var sleepObserver: NSObjectProtocol?
+        // Owned on @MainActor; removed in deinit when the spinner view tears down.
         private nonisolated(unsafe) var wakeObserver: NSObjectProtocol?
+        // Owned on @MainActor; removed in deinit when the spinner view tears down.
         private nonisolated(unsafe) var occlusionObserver: NSObjectProtocol?
 
         override init(frame: NSRect) {

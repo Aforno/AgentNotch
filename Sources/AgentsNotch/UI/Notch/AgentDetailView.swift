@@ -10,11 +10,11 @@ struct AgentDetailView: View {
     @AppStorage(AppPreferences.Key.privacyModeEnabled) private var isPrivate = false
 
     private var parent: AgentSession? {
-        session.parentSessionId.flatMap { runtime.store.session($0) }
+        runtime.store.parent(of: session)
     }
 
     private var children: [AgentSession] {
-        runtime.store.sessions.filter { $0.parentSessionId == session.id }.sorted { $0.updatedAt > $1.updatedAt }
+        runtime.store.children(of: session).sorted { $0.updatedAt > $1.updatedAt }
     }
 
     var body: some View {

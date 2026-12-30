@@ -4,10 +4,9 @@ import SwiftUI
 struct OnboardingView: View {
     let runtime: AppRuntime
     let onDone: () -> Void
-    @State private var detectedProviders: [AgentProvider] = []
 
     var body: some View {
-        let detected = detectedProviders.filter { !runtime.integrations.status(of: $0).isInstalled }
+        let detected = runtime.integrations.detectedUninstalled
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
@@ -64,10 +63,7 @@ struct OnboardingView: View {
         .frame(minWidth: 560, minHeight: 420)
         .windowSurface()
         .task {
-            let installer = runtime.integrations.installer
-            detectedProviders = await Task.detached(priority: .userInitiated) {
-                installer.detectedProviders()
-            }.value
+            await runtime.integrations.refreshDetected()
         }
     }
 }

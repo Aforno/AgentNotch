@@ -202,7 +202,11 @@ struct UIPerformanceTests {
         session.workflows = [AgentWorkflow(id: "w1", title: "Release flow", status: .running,
                                            steps: [AgentStep(id: "ws1", title: "Notarize DMG", status: .pending)], updatedAt: .now)]
 
-        for needle in ["refactor", "editing", "app", "/repo", "claude", "main.swift", "swift test", "perf plan", "spinner fps", "release flow", "notarize"] {
+        let needles = [
+            "refactor", "editing", "app", "/repo", "claude", "main.swift",
+            "swift test", "perf plan", "spinner fps", "release flow", "notarize",
+        ]
+        for needle in needles {
             #expect(ActivityQuery.matchesSearch(session, needle: needle))
         }
         #expect(!ActivityQuery.matchesSearch(session, needle: "nonexistent-needle-xyz"))
@@ -259,7 +263,8 @@ struct UIPerformanceTests {
 
         // 24 hours and beyond: next whole day boundary.
         #expect(AdaptiveElapsedSchedule.nextBoundary(since: t0, after: t0.addingTimeInterval(86_400)) == t0.addingTimeInterval(2 * 86_400))
-        #expect(AdaptiveElapsedSchedule.nextBoundary(since: t0, after: t0.addingTimeInterval(3 * 86_400 + 15_600)) == t0.addingTimeInterval(4 * 86_400))
+        #expect(AdaptiveElapsedSchedule.nextBoundary(since: t0, after: t0.addingTimeInterval(3 * 86_400 + 15_600))
+            == t0.addingTimeInterval(4 * 86_400))
 
         // Entries sequence yields startDate first, then strictly increasing boundaries across minute -> hour -> day.
         let schedule = AdaptiveElapsedSchedule(since: t0)
@@ -276,9 +281,9 @@ struct UIPerformanceTests {
 
     // MARK: - ActivityFilters single-pass snapshot & two-level cache
 
-    @Test @MainActor func activitySnapshotAndCacheAvoidRedundantPasses() {
+    @Test @MainActor func activitySnapshotAndCacheAvoidRedundantPasses() throws {
         var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        calendar.timeZone = try #require(TimeZone(secondsFromGMT: 0))
         let now = Date(timeIntervalSince1970: 1_700_050_000) // mid-day UTC
         let startOfDay = calendar.startOfDay(for: now)
 

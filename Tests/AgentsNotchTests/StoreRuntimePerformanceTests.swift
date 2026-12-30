@@ -54,7 +54,8 @@ struct StoreRuntimePerformanceTests {
         var session = AgentSession(event: ev)
         #expect(session.origin == fatOrigin && session.plan == largePlan && session.pendingReply == fatReply)
         #expect(session.displayTitle == "Ship feature")
-        #expect(session.cachedSearchText.contains("Deploy service") && session.cachedSearchText.contains("Release"))
+        #expect(ActivityQuery.matchesSearch(session, needle: "Deploy service"))
+        #expect(ActivityQuery.matchesSearch(session, needle: "Release"))
 
         let recorded = try #require(session.events.first)
         #expect(recorded.origin == nil && recorded.plan == nil && recorded.workflow == nil)
@@ -64,7 +65,7 @@ struct StoreRuntimePerformanceTests {
 
         session.projectName = "FallbackRepo"
         session.task = TaskTitle.untitled
-        #expect(session.displayTitle == "FallbackRepo" && session.cachedSearchText.contains("FallbackRepo"))
+        #expect(session.displayTitle == "FallbackRepo" && ActivityQuery.matchesSearch(session, needle: "FallbackRepo"))
 
         // Legacy sessions-v2.json containing fat unslimmed events decodes cleanly and slims on decode.
         let encoded = try JSONEncoder().encode(session)

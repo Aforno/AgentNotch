@@ -95,37 +95,66 @@ struct NotchRootView: View {
         min(max(measured, minimum), min(maximum, geometry.screenFrame.height - geometry.notchHeight - 16))
     }
 
-    var body: some View {
-        // Hoist store-derived collections once per render to avoid repeated scans.
-        let activeGroups = store.userGroups.filter(\.isActive)
-        let visibleSessions = store.visibleSessions
-        let activeSessions = visibleSessions.filter(\.isActive)
-        let attentionSessions = visibleSessions
-            .filter { $0.state == .waitingForUser }
-            .sorted { $0.updatedAt > $1.updatedAt }
-        let prompts = attentionSessions.filter { runtime.canAnswer($0) }
-        let focusedPrompt = Self.focusedPrompt(from: prompts, pagedID: pagedID)
+    struct RenderSnapshot {
+        let summary: CollapsedNotchSummary
+        let selectedSession: AgentSession?
+        let finishedSession: AgentSession?
+        let activeGroups: [SessionGroup]
+        let attentionSessions: [AgentSession]
+        let prompts: [AgentSession]
+        let presentation: NotchPresentation
+        let activeGroupCount: Int
+        let promptSession: AgentSession?
+        let attentionIDs: [String]
+        let collapsedDisplay: CollapsedNotchDisplay?
+    }
+
+    /// Reads ONLY `store.collapsedSummary` when resting collapsed so steady-state
+    /// tool events never invalidate `NotchRootView.body`.
+    @MainActor
+    static func snapshot(
+        runtime: AppRuntime, selectedID: String?, isHovering: Bool, finishedID: String?, pagedID: String?
+    ) -> RenderSnapshot {
+        let store = runtime.store
+        let summary = store.collapsedSummary
+        if selectedID == nil, !isHovering, finishedID == nil, summary.attentionCount == 0 {
+            return RenderSnapshot(
+                summary: summary, selectedSession: nil, finishedSession: nil, activeGroups: [],
+                attentionSessions: [], prompts: [], presentation: .collapsed,
+                activeGroupCount: summary.activeCount, promptSession: nil, attentionIDs: [],
+                collapsedDisplay: collapsedDisplay(from: summary)
+            )
+        }
         let selectedSession = selectedID.flatMap { store.session($0) }
         let finishedSession = finishedID.flatMap { store.session($0) }
-        let currentPresentation = Self.resolvePresentation(
-            selectedSession: selectedSession,
-            focusedPrompt: focusedPrompt,
-            finishedSession: finishedSession,
-            attentionSessions: attentionSessions,
-            isHovering: isHovering
+        let attentionSessions = store.attentionSessions
+        let prompts = attentionSessions.filter { runtime.canAnswer($0) }
+        let focusedPrompt = focusedPrompt(from: prompts, pagedID: pagedID)
+        let presentation = resolvePresentation(
+            selectedSession: selectedSession, focusedPrompt: focusedPrompt, finishedSession: finishedSession,
+            attentionSessions: attentionSessions, isHovering: isHovering
         )
-        let promptSession: AgentSession? = if case let .prompt(id) = currentPresentation {
+        let activeGroups = presentation == .list ? store.userGroups.filter(\.isActive) : []
+        let activeGroupCount = presentation == .list ? activeGroups.count : summary.activeCount
+        let promptSession: AgentSession? = if case let .prompt(id) = presentation {
             focusedPrompt?.id == id ? focusedPrompt : attentionSessions.first { $0.id == id }
-        } else {
-            nil
-        }
-        let targetIsland = island(for: currentPresentation, activeGroupCount: activeGroups.count, promptSession: promptSession)
+        } else { nil }
+        return RenderSnapshot(
+            summary: summary, selectedSession: selectedSession, finishedSession: finishedSession,
+            activeGroups: activeGroups, attentionSessions: attentionSessions, prompts: prompts,
+            presentation: presentation, activeGroupCount: activeGroupCount, promptSession: promptSession,
+            attentionIDs: attentionSessions.map(\.id),
+            collapsedDisplay: presentation == .collapsed ? collapsedDisplay(from: summary) : nil
+        )
+    }
+
+    var body: some View {
+        let state = Self.snapshot(
+            runtime: runtime, selectedID: selectedID, isHovering: isHovering, finishedID: finishedID, pagedID: pagedID
+        )
+        let currentPresentation = state.presentation
+        let targetIsland = island(for: currentPresentation, activeGroupCount: state.activeGroupCount, promptSession: state.promptSession)
         let shown = drawn ?? targetIsland
-        let activeKnownIDs = activeSessions.compactMap { $0.state != .unknown ? $0.id : nil }
-        let attentionIDs = attentionSessions.map(\.id)
-        let collapsedDisplay = currentPresentation == .collapsed
-            ? Self.collapsedDisplay(activeSessions: activeSessions, activeGroupCount: activeGroups.count)
-            : nil
 
         GeometryReader { container in
             ZStack(alignment: .top) {
@@ -138,15 +167,7 @@ struct NotchRootView: View {
                                 .blur(radius: 2)
                         }
                     }
-                content(
-                    for: currentPresentation,
-                    activeGroups: activeGroups,
-                    attentionSessions: attentionSessions,
-                    prompts: prompts,
-                    selectedSession: selectedSession,
-                    finishedSession: finishedSession,
-                    collapsedDisplay: collapsedDisplay
-                )
+                content(for: state)
                     .padding(.top, currentPresentation == .list || currentPresentation == .collapsed ? 0 : geometry.notchHeight + 8)
                     .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
                     .id(currentPresentation)
@@ -181,19 +202,21 @@ struct NotchRootView: View {
                 if glowGeneration == generation { showingGlow = false }
             }
         }
-        .onChange(of: activeKnownIDs) { previous, current in
-            announceFinished(Set(previous).subtracting(current))
+        .onChange(of: state.summary.finishedAnnouncement) { _, announcement in
+            guard !isHovering, selectedID == nil, state.summary.attentionCount == 0,
+                  let id = announcement?.sessionID else { return }
+            animate { finishedID = id }
         }
-        .onChange(of: attentionIDs) { previous, current in
+        .onChange(of: state.attentionIDs) { previous, current in
             if !Set(current).subtracting(previous).isEmpty, motion {
                 glowGeneration += 1
                 showingGlow = true
                 glow = 1
             }
-            if let pagedID, !prompts.contains(where: { $0.id == pagedID }) { self.pagedID = nil }
+            if let pagedID, !state.prompts.contains(where: { $0.id == pagedID }) { self.pagedID = nil }
         }
-        .onChange(of: selectedSession?.id) {
-            if selectedID != nil, selectedSession == nil { dismiss() }
+        .onChange(of: state.selectedSession?.id) {
+            if selectedID != nil, state.selectedSession == nil { dismiss() }
         }
         .onChange(of: selectedID != nil || isHovering, initial: true) { _, watching in watchOutsideClicks(watching) }
         .onDisappear { watchOutsideClicks(false) }
@@ -216,40 +239,32 @@ struct NotchRootView: View {
     }
 
     @ViewBuilder
-    private func content(
-        for presentation: NotchPresentation,
-        activeGroups: [SessionGroup],
-        attentionSessions: [AgentSession],
-        prompts: [AgentSession],
-        selectedSession: AgentSession?,
-        finishedSession: AgentSession?,
-        collapsedDisplay: CollapsedNotchDisplay?
-    ) -> some View {
-        switch presentation {
+    private func content(for state: RenderSnapshot) -> some View {
+        switch state.presentation {
         case .collapsed:
-            if let collapsedDisplay {
+            if let collapsedDisplay = state.collapsedDisplay {
                 CollapsedNotchHeader(display: collapsedDisplay).equatable()
             }
         case let .prompt(id):
-            if let session = attentionSessions.first(where: { $0.id == id }) ?? store.session(id) {
+            if let session = state.attentionSessions.first(where: { $0.id == id }) ?? store.session(id) {
                 if let reply = session.pendingReply, runtime.canAnswer(session) {
                     PromptView(
                         runtime: runtime, session: session,
-                        position: (prompts.firstIndex { $0.id == id } ?? 0) + 1,
-                        count: prompts.count,
+                        position: (state.prompts.firstIndex { $0.id == id } ?? 0) + 1,
+                        count: state.prompts.count,
                         onPage: page, onOpen: { animate { selectedID = id } }
                     )
                     .id(reply.id)
                     .onIdealHeight { measuredHeight = $0 + 8 }
                 } else {
                     Button { animate { selectedID = id } } label: {
-                        AttentionSummary(session: session, waitingCount: attentionSessions.count)
+                        AttentionSummary(session: session, waitingCount: state.attentionSessions.count)
                     }
                     .buttonStyle(.plain)
                 }
             }
         case let .finished(id):
-            if let session = finishedSession ?? store.session(id) {
+            if let session = state.finishedSession ?? store.session(id) {
                 Button {
                     finishedID = nil
                     runtime.present(id)
@@ -257,10 +272,10 @@ struct NotchRootView: View {
                     .buttonStyle(.plain)
             }
         case .list:
-            AgentListView(runtime: runtime, groups: activeGroups, topInset: geometry.notchHeight + 8,
+            AgentListView(runtime: runtime, groups: state.activeGroups, topInset: geometry.notchHeight + 8,
                           notchHeight: geometry.notchHeight) { id in animate { selectedID = id } }
         case let .detail(id):
-            if let session = selectedSession ?? store.session(id) {
+            if let session = state.selectedSession ?? store.session(id) {
                 AgentDetailView(runtime: runtime, session: session,
                                 onSelect: { next in animate { selectedID = next } },
                                 onBack: { animate { selectedID = nil } })
@@ -288,6 +303,11 @@ struct NotchRootView: View {
         }
         if isHovering { return .list }
         return attentionSessions.first.map { .prompt($0.id) } ?? .collapsed
+    }
+
+    nonisolated static func collapsedDisplay(from summary: CollapsedNotchSummary) -> CollapsedNotchDisplay? {
+        guard summary.activeCount > 0, let state = summary.collapsedState else { return nil }
+        return CollapsedNotchDisplay(state: state, providers: summary.activeProviders, count: summary.activeCount)
     }
 
     /// Waiting outranks running; `unknown` shows only when nothing is known to work.
@@ -343,15 +363,6 @@ struct NotchRootView: View {
         } else {
             change()
         }
-    }
-
-    /// Briefly announces the newest top-level session that just ended.
-    private func announceFinished(_ ended: Set<String>) {
-        guard !isHovering, selectedID == nil, store.attentionSessions.isEmpty else { return }
-        let finished = ended.compactMap(store.session)
-            .filter { !$0.isSubagent && !$0.isInternalHelper && $0.state.isTerminal }
-            .max { $0.updatedAt < $1.updatedAt }
-        if let finished { animate { finishedID = finished.id } }
     }
 
     /// Steps through waiting sessions, wrapping at either end.

@@ -1,7 +1,6 @@
 import AgentsNotchCore
 import CoreFoundation
 import Foundation
-import os
 
 /// Canonical hook lifecycle names plus the aliases each vendor emits.
 enum HookEventName: String, Codable, Sendable {
@@ -346,16 +345,9 @@ extension HookPayload: Decodable {
 }
 
 extension HookMapper {
-    private static let warmedDirectories = OSAllocatedUnfairLock(initialState: Set<String>())
-
-    /// Warms `ProjectIdentity.name(of:)` off `@MainActor` once per seen working directory.
+    /// Warms `ProjectIdentity.name(of:)` off `@MainActor` so `AgentSession.setDirectory` hits cache.
     static func warmProjectIdentity(for cwd: String?) {
-        guard let cwd = cwd?.nonEmpty else { return }
-        let unseen = warmedDirectories.withLock { seen -> Bool in
-            if seen.count >= 256 { seen.removeAll(keepingCapacity: true) }
-            return seen.insert(cwd).inserted
-        }
-        if unseen { _ = ProjectIdentity.name(of: cwd) }
+        _ = ProjectIdentity.name(of: cwd)
     }
 
     /// Fast check (no `ProviderContext` disk I/O) for whether a request could hold the socket for a user answer.

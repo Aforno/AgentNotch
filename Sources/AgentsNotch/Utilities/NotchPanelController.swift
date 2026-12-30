@@ -21,12 +21,16 @@ final class NotchPanelController: NSWindowController {
     private var cachedShowVirtualNotch: Bool
     private var cachedHideInFullscreen: Bool
 
+    // Owned on @MainActor; read in deinit to deregister the global mouse monitor.
     private nonisolated(unsafe) var globalMouseMonitor: Any?
+    // Owned on @MainActor; read in deinit to deregister the local mouse monitor.
     private nonisolated(unsafe) var localMouseMonitor: Any?
+    // Owned on @MainActor; read in deinit to remove NotificationCenter observers.
     private nonisolated(unsafe) var notificationObservers: [NSObjectProtocol] = []
 
     private var lastPointerCheckTime: TimeInterval?
-    private nonisolated(unsafe) var trailingPointerCheck: DispatchWorkItem?
+    // Owned on @MainActor; cancelled in deinit so no trailing check outlives the controller.
+    private nonisolated(unsafe) var trailingPointerTask: Task<Void, Never>?
     static let pointerCheckInterval: TimeInterval = 0.05
 
     private var geometry: DisplayGeometry { display.geometry }
@@ -81,7 +85,7 @@ final class NotchPanelController: NSWindowController {
     required init?(coder _: NSCoder) { nil }
 
     deinit {
-        trailingPointerCheck?.cancel()
+        trailingPointerTask?.cancel()
         for observer in notificationObservers {
             NotificationCenter.default.removeObserver(observer)
         }
@@ -151,25 +155,23 @@ final class NotchPanelController: NSWindowController {
                 return
             }
         }
-        trailingPointerCheck?.cancel()
-        trailingPointerCheck = nil
+        trailingPointerTask?.cancel()
+        trailingPointerTask = nil
         lastPointerCheckTime = now
         followPointerNow()
     }
 
     private func scheduleTrailingPointerCheck(after delay: TimeInterval) {
-        guard trailingPointerCheck == nil else { return }
-        let work = DispatchWorkItem { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.trailingPointerCheck = nil
-                guard self.cachedDisplayPreference == .pointer else { return }
-                self.lastPointerCheckTime = self.clockProvider()
-                self.followPointerNow()
-            }
+        guard trailingPointerTask == nil else { return }
+        let wait = max(0.001, delay)
+        trailingPointerTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(wait))
+            guard !Task.isCancelled, let self else { return }
+            self.trailingPointerTask = nil
+            guard self.cachedDisplayPreference == .pointer else { return }
+            self.lastPointerCheckTime = self.clockProvider()
+            self.followPointerNow()
         }
-        trailingPointerCheck = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.001, delay), execute: work)
     }
 
     private func followPointerNow() {
@@ -194,8 +196,8 @@ final class NotchPanelController: NSWindowController {
                 return event
             }
         } else {
-            trailingPointerCheck?.cancel()
-            trailingPointerCheck = nil
+            trailingPointerTask?.cancel()
+            trailingPointerTask = nil
             lastPointerCheckTime = nil
             if let globalMouseMonitor {
                 NSEvent.removeMonitor(globalMouseMonitor)
@@ -260,6 +262,7 @@ final class NotchPanelController: NSWindowController {
     }
 }
 
+// Transfers opaque NSEvent monitor tokens to the main queue solely for NSEvent.removeMonitor.
 private struct UncheckedMonitorBox: @unchecked Sendable {
     let monitors: [Any]
 }

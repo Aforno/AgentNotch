@@ -3,36 +3,28 @@ import Foundation
 /// One agent conversation (or subagent) folded from its events.
 struct AgentSession: Codable, Hashable, Identifiable, Sendable {
     let id: String
-    var provider: AgentProvider { didSet { if provider != oldValue { refreshSearchText() } } }
+    var provider: AgentProvider
     var task = TaskTitle.untitled {
-        didSet {
-            guard task != oldValue else { return }
-            refreshDisplayTitle()
-            refreshSearchText()
-        }
+        didSet { if task != oldValue { refreshDisplayTitle() } }
     }
-    var activity: String { didSet { if activity != oldValue { refreshSearchText() } } }
+    var activity: String
     var state: AgentState
     var startedAt: Date
     var updatedAt: Date
     var completedAt: Date?
-    var cwd: String? { didSet { if cwd != oldValue { refreshSearchText() } } }
+    var cwd: String?
     var projectName: String? {
-        didSet {
-            guard projectName != oldValue else { return }
-            refreshDisplayTitle()
-            refreshSearchText()
-        }
+        didSet { if projectName != oldValue { refreshDisplayTitle() } }
     }
-    var recentFiles: [String] = [] { didSet { if recentFiles != oldValue { refreshSearchText() } } }
+    var recentFiles: [String] = []
     /// Newest first, capped at `eventLimit`; slimmed to timeline fields for compact persistence.
-    var events: [AgentEvent] = [] { didSet { if events != oldValue { refreshSearchText() } } }
+    var events: [AgentEvent] = []
     var applicationURL: URL?
     var origin: AgentOrigin?
     var parentSessionId: String?
-    var agentRole: String? { didSet { if agentRole != oldValue { refreshSearchText() } } }
-    var plan: AgentPlan? { didSet { if plan != oldValue { refreshSearchText() } } }
-    var workflows: [AgentWorkflow] = [] { didSet { if workflows != oldValue { refreshSearchText() } } }
+    var agentRole: String?
+    var plan: AgentPlan?
+    var workflows: [AgentWorkflow] = []
     var pendingReplies: [PendingReply] = []
     var officialTitle = false
     var isInternalHelper = false
@@ -41,9 +33,8 @@ struct AgentSession: Codable, Hashable, Identifiable, Sendable {
     var waitingSince: Date?
     var waitingDuration: TimeInterval = 0
 
-    /// Cached display title and searchable text, updated only when backing fields change.
+    /// Cached display title, updated only when `task` or `projectName` changes.
     private(set) var displayTitle: String = TaskTitle.untitled
-    private(set) var cachedSearchText: String = ""
 
     static let eventLimit = 50
     static let historyLimit = 6
@@ -68,7 +59,6 @@ struct AgentSession: Codable, Hashable, Identifiable, Sendable {
         advance(with: event)
         record(event)
         refreshDisplayTitle()
-        refreshSearchText()
     }
 
     init(from decoder: Decoder) throws {
@@ -101,7 +91,6 @@ struct AgentSession: Codable, Hashable, Identifiable, Sendable {
         waitingSince = try container.decodeIfPresent(Date.self, forKey: .waitingSince)
         waitingDuration = try container.decodeIfPresent(TimeInterval.self, forKey: .waitingDuration) ?? 0
         refreshDisplayTitle()
-        refreshSearchText()
     }
 
     func encode(to encoder: Encoder) throws {
@@ -363,19 +352,5 @@ struct AgentSession: Codable, Hashable, Identifiable, Sendable {
 
     private mutating func refreshDisplayTitle() {
         displayTitle = TaskTitle.displayable(task) ?? projectName ?? TaskTitle.untitled
-    }
-
-    private mutating func refreshSearchText() {
-        var fields: [String] = [
-            task, activity, projectName ?? "", cwd ?? "", provider.displayName, agentRole ?? "", plan?.title ?? "",
-        ]
-        fields.append(contentsOf: recentFiles)
-        fields.append(contentsOf: events.map(\.activity))
-        if let plan { fields.append(contentsOf: plan.steps.map(\.title)) }
-        for workflow in workflows {
-            fields.append(workflow.title)
-            fields.append(contentsOf: workflow.steps.map(\.title))
-        }
-        cachedSearchText = fields.joined(separator: " ")
     }
 }

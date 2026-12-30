@@ -312,8 +312,8 @@ final class ActivityCenterCache {
         let dateBucket: Int?
     }
 
-    /// Strong reference to the last seen `store.groups` array keeps its CoW buffer alive,
-    /// so pointer+count equality is a guaranteed O(1) identity check across renders.
+    /// Monotonic `store.version` when keyed by `SessionStore`, or CoW buffer fallback for standalone callers.
+    private var lastVersion: UInt64?
     private var lastRawGroups: [SessionGroup]?
     private var cachedUserGroups: [SessionGroup] = []
     private var cachedVisibleSessionCount = 0
@@ -327,18 +327,18 @@ final class ActivityCenterCache {
     private(set) var snapshotComputations = 0
 
     func snapshot(
-        for rawGroups: [SessionGroup],
-        query: ActivityQuery,
-        grouped: Bool,
-        expanded: Set<String>,
-        collapsedMatches: Set<String>,
-        now: Date = Date(),
-        calendar: Calendar = .current
+        for rawGroups: [SessionGroup], version: UInt64? = nil, query: ActivityQuery, grouped: Bool,
+        expanded: Set<String>, collapsedMatches: Set<String>, now: Date = Date(), calendar: Calendar = .current
     ) -> ActivitySnapshot {
-        let sameGroups = lastRawGroups.map { Self.isSameBuffer($0, rawGroups) } ?? false
+        let sameGroups: Bool = if let version {
+            lastVersion == version
+        } else {
+            lastVersion == nil && (lastRawGroups.map { Self.isSameBuffer($0, rawGroups) } ?? false)
+        }
         if !sameGroups {
             groupsComputations += 1
-            lastRawGroups = rawGroups
+            lastVersion = version
+            lastRawGroups = version == nil ? rawGroups : nil
             let userGroups = rawGroups.filter { !$0.root.isInternalHelper }
             cachedUserGroups = userGroups
             cachedVisibleSessionCount = userGroups.reduce(0) { total, group in

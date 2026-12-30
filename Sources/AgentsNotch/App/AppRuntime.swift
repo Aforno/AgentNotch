@@ -144,24 +144,32 @@ final class AppRuntime {
         }
     }
 
-    /// Runs on the server's queue: map the hook, then either answer passively
-    /// or hold the connection for the user's decision. Hooks it cannot read go to `report`.
+    /// Runs on the server's queue: passive hooks capture parent-PID origin and reply
+    /// before mapping; holdable prompts map synchronously so the server can hold.
     nonisolated static func respond(
         to request: HookRequest, answering: Bool, publish: @escaping @Sendable (HookIntake) -> Void,
-        report: @Sendable (UnrecognizedHook) -> Void
+        report: @escaping @Sendable (UnrecognizedHook) -> Void
     ) -> (response: HookServer.Response, publish: @Sendable () -> Void) {
         if request.event == HookRequest.probeEvent { return (.reply(HookRequest.probeResponse), {}) }
         let passive = HookRequest.passiveResponse(provider: request.provider, event: request.event)
+        if !answering || !request.answer || !HookMapper.mayHold(request) {
+            let origin = HookMapper.captureOrigin(for: request)
+            return (.reply(passive), {
+                let (mapped, unrecognized) = HookMapper.read(request, precomputedOrigin: origin)
+                if let unrecognized { report(unrecognized) }
+                guard var intake = mapped else { return }
+                if intake.prompt != nil {
+                    intake.prompt = nil
+                    if !intake.events.isEmpty { intake.events[0].pendingReply = nil }
+                }
+                publish(intake)
+            })
+        }
         let (mapped, unrecognized) = HookMapper.read(request)
         if let unrecognized { report(unrecognized) }
-        guard var intake = mapped else { return (.reply(passive), {}) }
-        if !answering, intake.prompt != nil {
-            intake.prompt = nil
-            intake.events[0].pendingReply = nil
-        }
+        guard let intake = mapped else { return (.reply(passive), {}) }
         let response: HookServer.Response = intake.prompt.map { .hold($0.id) } ?? .reply(passive)
-        let published = intake
-        return (response, { publish(published) })
+        return (response, { publish(intake) })
     }
 
     private func receive(_ intake: HookIntake) {

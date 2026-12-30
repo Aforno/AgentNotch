@@ -22,6 +22,11 @@ struct SessionGroup: Identifiable, Equatable {
 /// Minimal state required by the collapsed notch island so steady-state tool events
 /// do not invalidate collapsed SwiftUI views.
 struct CollapsedNotchSummary: Equatable, Sendable {
+    struct FinishedAnnouncement: Equatable, Sendable {
+        let sessionID: String
+        let seq: UInt64
+    }
+
     let activeCount: Int
     let attentionCount: Int
     let collapsedState: AgentState?
@@ -29,11 +34,12 @@ struct CollapsedNotchSummary: Equatable, Sendable {
     let hasActivePrompt: Bool
     let primaryAttentionSessionID: String?
     let primaryFinishedSessionID: String?
+    let finishedAnnouncement: FinishedAnnouncement?
     let hasVisibleSessions: Bool
 
     static let empty = CollapsedNotchSummary(
-        activeCount: 0, attentionCount: 0, collapsedState: nil, activeProviders: [],
-        hasActivePrompt: false, primaryAttentionSessionID: nil, primaryFinishedSessionID: nil, hasVisibleSessions: false
+        activeCount: 0, attentionCount: 0, collapsedState: nil, activeProviders: [], hasActivePrompt: false,
+        primaryAttentionSessionID: nil, primaryFinishedSessionID: nil, finishedAnnouncement: nil, hasVisibleSessions: false
     )
 }
 
@@ -66,6 +72,7 @@ final class SessionStore {
     @ObservationIgnored private var groupBySessionID: [String: SessionGroup] = [:]
     @ObservationIgnored private var cachedHasUnknownSessions = false
     @ObservationIgnored private var cachedExitWatchedPIDs: Set<Int32> = []
+    @ObservationIgnored private var previousKnownActiveTopLevelIDs: Set<String> = []
     @ObservationIgnored private var dirtySessionIDs: Set<String> = []
     @ObservationIgnored private var deletedSessionIDs: Set<String> = []
     @ObservationIgnored private var immediateFlushRequested = false
@@ -137,6 +144,7 @@ final class SessionStore {
     /// active agents whose process exited are complete; the rest are unverified.
     func restore(_ saved: [AgentSession]) {
         sessions = saved.map { Self.preparedForRestore($0).session }
+        previousKnownActiveTopLevelIDs.removeAll(keepingCapacity: true)
         dirtySessionIDs.removeAll(keepingCapacity: true)
         deletedSessionIDs.removeAll(keepingCapacity: true)
         immediateFlushRequested = false
@@ -279,14 +287,21 @@ final class SessionStore {
         var visible: [AgentSession] = []
         var active: [AgentSession] = []
         var attention: [AgentSession] = []
+        var knownActiveTopLevel = Set<String>()
+        var newlyFinished: AgentSession?
         visible.reserveCapacity(sessions.count)
         for session in sessions where !session.isInternalHelper && !hiddenIDs.contains(session.id) {
             visible.append(session)
             if session.isActive {
                 active.append(session)
                 if session.state == .waitingForUser { attention.append(session) }
+                if !session.isSubagent, session.state != .unknown { knownActiveTopLevel.insert(session.id) }
+            } else if !session.isSubagent, previousKnownActiveTopLevelIDs.contains(session.id),
+                      newlyFinished.map({ session.updatedAt > $0.updatedAt }) ?? true {
+                newlyFinished = session
             }
         }
+        previousKnownActiveTopLevelIDs = knownActiveTopLevel
         attention.sort { $0.updatedAt > $1.updatedAt }
         visibleSessions = visible
         activeSessions = active
@@ -299,6 +314,9 @@ final class SessionStore {
         let summaryState: AgentState? = active.isEmpty ? nil : !attention.isEmpty ? .waitingForUser
             : active.allSatisfy({ $0.state == .unknown }) ? .unknown : .running
         let newestFinished = visible.filter { !$0.isSubagent && $0.state.isTerminal }.max { $0.updatedAt < $1.updatedAt }?.id
+        let announcement = newlyFinished.map {
+            CollapsedNotchSummary.FinishedAnnouncement(sessionID: $0.id, seq: (collapsedSummary.finishedAnnouncement?.seq ?? 0) &+ 1)
+        } ?? collapsedSummary.finishedAnnouncement
         let nextSummary = CollapsedNotchSummary(
             activeCount: visibleUserGroups.count(where: \.isActive),
             attentionCount: attention.count,
@@ -307,6 +325,7 @@ final class SessionStore {
             hasActivePrompt: attention.contains { $0.pendingReply != nil },
             primaryAttentionSessionID: attention.first?.id,
             primaryFinishedSessionID: newestFinished,
+            finishedAnnouncement: announcement,
             hasVisibleSessions: !visible.isEmpty
         )
         if collapsedSummary != nextSummary { collapsedSummary = nextSummary }
