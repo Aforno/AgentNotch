@@ -61,7 +61,7 @@ enum HookMapper {
         }
 
         var prompt: PendingReply?
-        if request.answer, provider.canAnswer, events.first?.state == .waitingForUser, waitsForAnswer(payload) {
+        if request.answer, events.first?.state == .waitingForUser, waitsForAnswer(payload, provider: provider) {
             prompt = pendingReply(for: payload)
             events[0].pendingReply = prompt
         }
@@ -273,10 +273,11 @@ enum HookMapper {
 
     /// Hooks that can block on a notch answer: approvals, elicitations, and
     /// Claude's interactive tools.
-    static func waitsForAnswer(_ payload: HookPayload) -> Bool {
+    private static func waitsForAnswer(_ payload: HookPayload, provider: AgentProvider) -> Bool {
         switch payload.hook {
-        case .permissionRequest, .elicitation: true
-        case .preToolUse: ["askuserquestion", "exitplanmode"].contains(toolID(payload.toolName))
+        case .permissionRequest: provider.canAnswer
+        case .elicitation: provider == .claudeCode
+        case .preToolUse: provider == .claudeCode && ["askuserquestion", "exitplanmode"].contains(toolID(payload.toolName))
         default: false
         }
     }
@@ -292,11 +293,13 @@ enum HookMapper {
                 let options = (entry["options"]?.array ?? []).compactMap { option in
                     (option.string ?? option.string("label", "title", "text")).flatMap { $0.nonEmpty == nil ? nil : PromptOption(label: $0) }
                 }
-                guard !options.isEmpty else { return nil }
+                guard !options.isEmpty, options.count == entry["options"]?.array?.count,
+                      Set(options.map(\.label)).count == options.count else { return nil }
                 return PromptQuestion(text: text, header: entry["header"]?.string?.nonEmpty, options: options,
                                       allowsMultiple: entry["multiSelect"]?.bool ?? false)
             }
-            guard (1...4).contains(questions.count), questions.count == input?["questions"]?.array?.count else { return nil }
+            guard (1...4).contains(questions.count), questions.count == input?["questions"]?.array?.count,
+                  Set(questions.map(\.text)).count == questions.count else { return nil }
             return PendingReply(title: questions.count == 1 ? questions[0].text : "Answer \(questions.count) questions",
                                 kind: .questions(questions))
         case (.preToolUse, "exitplanmode"):

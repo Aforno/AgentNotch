@@ -7,6 +7,8 @@ import Testing
 
 /// The relay and server over a real socket: passive replies, held answers, and hang-ups.
 struct HookServerTests {
+    private final class TestBundle {}
+
     let socket = FileManager.default.temporaryDirectory.appendingPathComponent("an-\(UUID().uuidString.prefix(8))/agent.sock")
     let heldStream: AsyncStream<UUID>
     let heldContinuation: AsyncStream<UUID>.Continuation
@@ -62,6 +64,57 @@ struct HookServerTests {
         let server = try server()
         defer { server.stop(); cleanup() }
         #expect(HookSocket.send(request("Stop"), to: socket, timeout: 2) == Data("passive".utf8))
+    }
+
+    @Test(arguments: [AgentProvider.codex, .claudeCode])
+    func relayProbeRequiresALiveAppAndPublishesNoActivity(_ provider: AgentProvider) throws {
+        let relay = Bundle(for: TestBundle.self).bundleURL.deletingLastPathComponent().appendingPathComponent("AgentsNotchHook")
+        if case .passed = Integrations.runRelayTest(relay: relay, provider: provider, socket: socket) {
+            Issue.record("The relay's offline fallback cannot prove the app is listening")
+        }
+
+        let server = HookServer(url: socket, handler: { request in
+            AppRuntime.respond(to: request, answering: true,
+                               publish: { _ in Issue.record("A probe must not count as a provider event") },
+                               report: { _ in Issue.record("A probe must not produce a hook warning") })
+        }, onHangUp: { _ in })
+        try server.start()
+        defer { server.stop(); cleanup() }
+        if case let .failed(message) = Integrations.runRelayTest(relay: relay, provider: provider, socket: socket) {
+            Issue.record("Live relay test failed: \(message)")
+        }
+    }
+
+    @Test @MainActor func overlappingPermissionsRejectStaleActionsAndReleaseOnStop() async throws {
+        let runtime = AppRuntime(socketURL: socket, answering: { true })
+        try runtime.startServer()
+        defer { runtime.stop(); cleanup() }
+        let sessionID = "claude-code:overlap"
+        runtime.store.onChange = { [weak runtime, heldContinuation] in
+            if let id = runtime?.store.session(sessionID)?.pendingReply?.id { heldContinuation.yield(id) }
+        }
+        func send(_ event: String) -> Task<Data?, Never> {
+            var request = request(event)
+            request.payload = Data(#"{"session_id":"overlap","tool_name":"Bash"}"#.utf8)
+            return Task.detached { [socket, request] in HookSocket.send(request, to: socket, timeout: 5) }
+        }
+
+        let first = send("PermissionRequest")
+        let firstID = try await next(from: heldStream)
+        let staleView = try #require(runtime.store.session(sessionID))
+        let second = send("PermissionRequest")
+        let secondID = try await next(from: heldStream)
+        runtime.notifications.onAnswer(sessionID, firstID, .allow)
+        runtime.answer(staleView, .allow)
+        #expect(runtime.store.session(sessionID)?.pendingReplies.map(\.id) == [firstID, secondID])
+
+        runtime.notifications.onAnswer(sessionID, secondID, .deny)
+        let denial = try #require(await second.value)
+        #expect(String(decoding: denial, as: UTF8.self).contains(#""behavior":"deny""#))
+        #expect(runtime.store.session(sessionID)?.pendingReply?.id == firstID)
+        _ = await send("Stop").value
+        #expect(await first.value == Data())
+        #expect(runtime.store.session(sessionID)?.state == .completed)
     }
 
     @Test func heldConnectionReceivesTheAnswer() async throws {

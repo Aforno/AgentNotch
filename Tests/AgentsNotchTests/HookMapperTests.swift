@@ -145,6 +145,21 @@ struct HookMapperTests {
         let invented = try #require(object(HookMapper.output(for: .answers(["Which DB?": ["Oracle"]]),
                                                              provider: .claudeCode, payload: held.payload)))
         #expect(invented["permissionDecision"] as? String == "deny")
+        #expect(try #require(intake(json, provider: "codex", answer: true)).prompt == nil)
+    }
+
+    @Test(arguments: [
+        #"{"question":"Pick","options":["A","A"]}"#,
+        #"{"question":"Pick","options":["A",{}]}"#,
+        #"{"question":"Pick","options":["A"]},{"question":"Pick","options":["B"]}"#,
+    ])
+    func ambiguousQuestionsFallBackToTheProvider(_ questions: String) throws {
+        let json = #"""
+        {"hook_event_name":"PreToolUse","session_id":"s","tool_name":"AskUserQuestion","tool_input":{"questions":[\#(questions)]}}
+        """#
+        let result = try #require(intake(json, answer: true))
+        #expect(result.prompt == nil)
+        #expect(result.events.first?.state == .waitingForUser)
     }
 
     @Test func permissionDecisionsSerialize() throws {

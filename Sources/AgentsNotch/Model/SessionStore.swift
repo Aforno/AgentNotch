@@ -64,7 +64,9 @@ final class SessionStore {
 
     func removePendingReply(_ id: UUID) {
         guard let index = sessions.firstIndex(where: { $0.pendingReplies.contains { $0.id == id } }) else { return }
+        let wasCurrent = sessions[index].pendingReply?.id == id
         sessions[index].pendingReplies.removeAll { $0.id == id }
+        if wasCurrent, let next = sessions[index].pendingReply { sessions[index].activity = next.title }
         commit()
     }
 

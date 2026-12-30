@@ -95,8 +95,7 @@ final class Integrations {
         }
     }
 
-    /// Runs the installed relay with a harmless unseen `SessionEnd` event to verify
-    /// relay executability and round-trip socket health without creating a session.
+    /// Checks the installed relay without counting the probe as a provider event.
     func test(_ provider: AgentProvider) async {
         busy.insert(provider)
         defer { busy.remove(provider) }
@@ -107,31 +106,26 @@ final class Integrations {
         testResults[provider] = result
     }
 
-    nonisolated static func runRelayTest(relay: URL, provider: AgentProvider) -> TestResult {
+    nonisolated static func runRelayTest(relay: URL, provider: AgentProvider, socket: URL = HookSocket.defaultURL) -> TestResult {
         guard FileManager.default.isExecutableFile(atPath: relay.path) else {
             return .failed("Relay binary is missing or not executable.")
         }
         let process = Process()
         process.executableURL = relay
-        process.arguments = ["--provider", provider.rawValue, "--event", "SessionEnd"]
-        let input = Pipe()
+        process.arguments = ["--provider", provider.rawValue, "--event", HookRequest.probeEvent, "--socket", socket.path]
         let output = Pipe()
-        process.standardInput = input
+        process.standardInput = FileHandle.nullDevice
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
         do {
             try process.run()
-            let payload = Data(#"{"session_id":"agentnotch-self-test","hook_event_name":"SessionEnd"}"#.utf8)
-            try input.fileHandleForWriting.write(contentsOf: payload)
-            try input.fileHandleForWriting.close()
-            process.waitUntilExit()
             let stdout = output.fileHandleForReading.readDataToEndOfFile()
-            let expected = HookRequest.passiveResponse(provider: provider.rawValue, event: "SessionEnd")
+            process.waitUntilExit()
             guard process.terminationStatus == 0 else {
                 return .failed("Relay exited with status \(process.terminationStatus).")
             }
-            guard stdout == expected else {
-                return .failed("Relay returned an unexpected response.")
+            guard stdout == HookRequest.probeResponse else {
+                return .failed("The relay ran, but Agent Notch did not acknowledge the test.")
             }
             return .passed(Date())
         } catch {

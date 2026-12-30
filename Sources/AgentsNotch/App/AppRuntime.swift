@@ -35,11 +35,12 @@ final class AppRuntime {
     var surfaceHidden = false
     @ObservationIgnored var route: (Route) -> Void = { _ in }
     @ObservationIgnored weak var panel: NotchPanelController?
-    @ObservationIgnored var shortcutChanged: (GlobalShortcutChoice) -> Void = { _ in }
-    @ObservationIgnored var notchShortcutChanged: (GlobalShortcutChoice) -> Void = { _ in }
+    @ObservationIgnored var shortcuts: GlobalShortcut?
+    private(set) var shortcutErrors: [GlobalShortcut.Slot: String] = [:]
 
     @ObservationIgnored private let socketURL: URL
     @ObservationIgnored private let history: SessionHistory
+    @ObservationIgnored private let answering: @Sendable () -> Bool
     @ObservationIgnored private var server: HookServer?
     /// The payload behind each held hook, needed to format its answer.
     @ObservationIgnored private var waiters: [UUID: (provider: AgentProvider, payload: HookPayload)] = [:]
@@ -53,13 +54,14 @@ final class AppRuntime {
     static let reconnectGrace: TimeInterval = 90
 
     init(socketURL: URL = HookSocket.defaultURL, history: SessionHistory = SessionHistory(),
-         installer: HookInstaller = HookInstaller()) {
+         installer: HookInstaller = HookInstaller(), answering: @escaping @Sendable () -> Bool = { AppRuntime.answersFromNotch }) {
         self.socketURL = socketURL
         self.history = history
+        self.answering = answering
         integrations = Integrations(installer: installer)
         notifications.onOpenSession = { [weak self] in self?.present($0) }
-        notifications.onAnswer = { [weak self] id, decision in
-            guard let self, let session = store.session(id) else { return }
+        notifications.onAnswer = { [weak self] id, replyID, decision in
+            guard let self, let session = store.session(id), session.permissionReplyID == replyID else { return }
             answer(session, decision)
         }
         updates.presentStatus = { [weak self] in self?.openSettings(.general) }
@@ -83,7 +85,7 @@ final class AppRuntime {
         store.onChange = { [weak self] in self?.scheduleSave() }
         tasks = [
             Task { await self.listen() },
-            Task { await self.integrations.refreshAll(answering: Self.answersFromNotch) },
+            Task { await self.integrations.refreshAll(answering: self.answering()) },
             Task { await self.maintain() },
         ]
         updates.start()
@@ -102,21 +104,26 @@ final class AppRuntime {
 
     // MARK: Hooks
 
-    /// Binds the socket, retrying with backoff while another process holds it.
-    private func listen() async {
-        let server = HookServer(url: socketURL, handler: { [weak self] request in
-            Self.respond(to: request,
+    /// Starts the listener without changing installed hooks or loading history.
+    func startServer() throws {
+        let server = HookServer(url: socketURL, handler: { [weak self, answering] request in
+            Self.respond(to: request, answering: answering(),
                          publish: { intake in Task { @MainActor in self?.receive(intake) } },
                          report: { hook in Task { @MainActor in self?.integrations.noteUnrecognized(hook) } })
         }, onHangUp: { [weak self] id in
             Task { @MainActor in self?.hangUp(id) }
         })
+        try server.start()
+        self.server = server
+        serverError = nil
+    }
+
+    /// Binds the socket, retrying with backoff while another process holds it.
+    private func listen() async {
         for attempt in 0... {
             if Task.isCancelled { return }
             do {
-                try server.start()
-                self.server = server
-                serverError = nil
+                try startServer()
                 return
             } catch {
                 serverError = error.localizedDescription
@@ -128,15 +135,16 @@ final class AppRuntime {
 
     /// Runs on the server's queue: map the hook, then either answer passively
     /// or hold the connection for the user's decision. Hooks it cannot read go to `report`.
-    nonisolated private static func respond(
-        to request: HookRequest, publish: @escaping @Sendable (HookIntake) -> Void,
+    nonisolated static func respond(
+        to request: HookRequest, answering: Bool, publish: @escaping @Sendable (HookIntake) -> Void,
         report: @Sendable (UnrecognizedHook) -> Void
     ) -> (response: HookServer.Response, publish: @Sendable () -> Void) {
+        if request.event == HookRequest.probeEvent { return (.reply(HookRequest.probeResponse), {}) }
         let passive = HookRequest.passiveResponse(provider: request.provider, event: request.event)
         let (mapped, unrecognized) = HookMapper.read(request)
         if let unrecognized { report(unrecognized) }
         guard var intake = mapped else { return (.reply(passive), {}) }
-        if !answersFromNotch, intake.prompt != nil {
+        if !answering, intake.prompt != nil {
             intake.prompt = nil
             intake.events[0].pendingReply = nil
         }
@@ -148,7 +156,7 @@ final class AppRuntime {
     private func receive(_ intake: HookIntake) {
         var intake = intake
         if let prompt = intake.prompt {
-            if Self.answersFromNotch {
+            if answering() {
                 waiters[prompt.id] = (intake.provider, intake.payload)
             } else {
                 server?.answer(prompt.id, with: HookRequest.passiveResponse(provider: intake.provider.rawValue, event: intake.payload.hookEventName))
@@ -160,41 +168,61 @@ final class AppRuntime {
     }
 
     private func process(_ event: AgentEvent) {
-        let previous = store.session(event.sessionId)?.state
+        let previous = store.session(event.sessionId)
+        let waiting = event.state.isTerminal ? store.attentionSessions : []
         guard store.ingest(event), let session = store.session(event.sessionId) else { return }
-        notifications.sessionChanged(session, from: previous, waitingCount: store.attentionSessions.count,
-                                     canAnswer: canAnswer(session))
+        let attention = store.attentionSessions
+        // Ending a parent can also settle waiting children, without a separate hook for each child.
+        for child in waiting where child.id != session.id && store.session(child.id)?.state.isTerminal == true {
+            notifications.clear(child.id)
+        }
+        if !waiters.isEmpty {
+            let live = Set(attention.flatMap { $0.pendingReplies.map(\.id) })
+            for id in waiters.keys where !live.contains(id) { release(id) }
+        }
+        notifications.sessionChanged(session, from: previous, waitingCount: attention.count, canAnswer: canAnswer(session))
+    }
+
+    /// Return control to the provider as soon as its request can no longer be answered here.
+    private func release(_ id: UUID) {
+        guard let waiter = waiters[id] else { return }
+        server?.answer(id, with: HookRequest.passiveResponse(provider: waiter.provider.rawValue, event: waiter.payload.hookEventName))
+        hangUp(id)
     }
 
     private func hangUp(_ id: UUID) {
         waiters[id] = nil
+        let previous = store.sessions.first { $0.pendingReply?.id == id }
         store.removePendingReply(id)
+        guard let previous, let session = store.session(previous.id) else { return }
+        if canAnswer(session) {
+            notifications.sessionChanged(session, from: previous, waitingCount: store.attentionSessions.count, canAnswer: true)
+        } else {
+            notifications.clear(session.id)
+        }
     }
 
     func canAnswer(_ session: AgentSession) -> Bool {
-        session.state == .waitingForUser && session.pendingReply.map { waiters[$0.id] != nil } == true && Self.answersFromNotch
+        session.state == .waitingForUser && session.pendingReply.map { waiters[$0.id] != nil } == true && answering()
     }
 
     func answer(_ session: AgentSession, _ decision: ReplyDecision) {
-        guard canAnswer(session), let reply = session.pendingReply, let waiter = waiters[reply.id] else { return }
+        guard canAnswer(session), let reply = session.pendingReply, let waiter = waiters[reply.id],
+              store.session(session.id)?.pendingReply?.id == reply.id else { return }
         let output = HookMapper.output(for: decision, provider: waiter.provider, payload: waiter.payload)
         let delivered = server?.answer(reply.id, with: output)
         hangUp(reply.id)
         guard delivered == true else { return }
-        let stillWaiting = store.session(session.id)?.pendingReply != nil
-        process(AgentEvent(sessionId: session.id, provider: session.provider,
-                           state: stillWaiting ? .waitingForUser : .running, activity: decision.summary))
+        // The reducer keeps the session waiting if another connection still needs a decision.
+        process(AgentEvent(sessionId: session.id, provider: session.provider, state: .running, activity: decision.summary))
     }
 
     /// Re-installs hooks after the answer-mode or privacy preference changes.
     func answerModeChanged() {
-        if !Self.answersFromNotch {
-            for (id, waiter) in waiters {
-                server?.answer(id, with: HookRequest.passiveResponse(provider: waiter.provider.rawValue, event: waiter.payload.hookEventName))
-                hangUp(id)
-            }
+        if !answering() {
+            for id in waiters.keys { release(id) }
         }
-        Task { await integrations.refreshAll(answering: Self.answersFromNotch) }
+        Task { await integrations.refreshAll(answering: answering()) }
     }
 
     // MARK: Housekeeping
@@ -252,6 +280,14 @@ final class AppRuntime {
     }
 
     // MARK: Navigation
+
+    /// Surface conflicts on launch as well as when choosing a new shortcut.
+    @discardableResult
+    func setShortcut(_ choice: GlobalShortcutChoice, for slot: GlobalShortcut.Slot) -> Bool {
+        let registered = shortcuts?.register(choice, for: slot) == true
+        shortcutErrors[slot] = registered ? nil : "\(choice.title) is unavailable. Choose a different shortcut."
+        return registered
+    }
 
     /// Shows a session in the notch when it is there, otherwise in Activity Center.
     func present(_ sessionID: String) {

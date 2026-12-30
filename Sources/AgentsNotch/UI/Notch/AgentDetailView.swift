@@ -24,7 +24,7 @@ struct AgentDetailView: View {
                 StateIndicator(state: session.state, size: 8)
                 ProviderIcon(provider: session.provider, size: 15)
                 Text(session.provider.displayName).font(Fonts.subtitle)
-                if session.isSubagent { Chip(text: session.role) }
+                if session.isSubagent, !isPrivate { Chip(text: session.role) }
                 Spacer()
                 Text(session.state.displayName)
                     .font(Fonts.footnoteEmphasis)
@@ -64,7 +64,7 @@ struct AgentDetailView: View {
 
     @ViewBuilder private var details: some View {
         if runtime.canAnswer(session), let reply = session.pendingReply {
-            ReplyActions(reply: reply) { runtime.answer(session, $0) }.id(reply.id)
+            ReplyContent(reply: reply) { runtime.answer(session, $0) }.id(reply.id)
         }
         if parent != nil || !children.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
@@ -93,6 +93,7 @@ struct AgentDetailView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(NotchButtonStyle(kind: .row(inset: -6)))
+                    .disabled(!file.hasPrefix("/"))
                     .help(file)
                 }
             }

@@ -81,8 +81,6 @@ struct SettingsView: View {
         .onChange(of: display) { runtime.panel?.refresh() }
         .onChange(of: virtualNotch) { runtime.panel?.refresh() }
         .onChange(of: hideInFullscreen) { runtime.panel?.refresh() }
-        .onChange(of: shortcut) { runtime.shortcutChanged(shortcut) }
-        .onChange(of: notchShortcut) { runtime.notchShortcutChanged(notchShortcut) }
         .onChange(of: answerFromNotch) { runtime.answerModeChanged() }
         .onChange(of: privacy) { runtime.answerModeChanged() }
         .onChange(of: retentionDays) { runtime.pruneHistory() }
@@ -116,21 +114,25 @@ struct SettingsView: View {
         }
         SettingsSection("System") {
             Toggle("Launch at login", isOn: Binding(get: { launchAtLogin }, set: { setLaunchAtLogin($0) }))
-            LabeledContent("Global activity shortcut") {
-                Picker("Global activity shortcut", selection: $shortcut) {
-                    ForEach(GlobalShortcutChoice.allCases) { Text($0.title).tag($0) }
-                }
-            }
-            .settingsDetail("Opens Activity Center from any app.")
-            LabeledContent("Global notch shortcut") {
-                Picker("Global notch shortcut", selection: $notchShortcut) {
-                    ForEach(GlobalShortcutChoice.allCases) { Text($0.title).tag($0) }
-                }
-            }
-            .settingsDetail("Expands or collapses the notch from any app.")
+            shortcutPicker("Global activity shortcut", .activityCenter, $shortcut, excluding: notchShortcut)
+                .settingsDetail(runtime.shortcutErrors[.activityCenter] ?? "Opens Activity Center from any app.")
+            shortcutPicker("Global notch shortcut", .notchToggle, $notchShortcut, excluding: shortcut)
+                .settingsDetail(runtime.shortcutErrors[.notchToggle] ?? "Expands or collapses the notch from any app.")
         }
         UpdateSection(updates: runtime.updates)
         Button("Quit Agent Notch") { NSApp.terminate(nil) }.buttonStyle(.pill)
+    }
+
+    private func shortcutPicker(_ title: String, _ slot: GlobalShortcut.Slot, _ choice: Binding<GlobalShortcutChoice>,
+                                excluding other: GlobalShortcutChoice) -> some View {
+        let options = GlobalShortcutChoice.allCases.filter { $0 == .off || $0 != other || $0 == choice.wrappedValue }
+        return LabeledContent(title) {
+            Picker(title, selection: Binding(get: { choice.wrappedValue }, set: { value in
+                if runtime.setShortcut(value, for: slot) { choice.wrappedValue = value }
+            })) {
+                ForEach(options) { Text($0.title).tag($0) }
+            }
+        }
     }
 
     @ViewBuilder private var alerts: some View {

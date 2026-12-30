@@ -113,18 +113,20 @@ struct ScrollingPane<Header: View, Content: View, Footer: View>: View {
     @State private var heights: [CGFloat] = [0, 0, 0]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            header.padding(.horizontal, 16).onHeightChange { heights[0] = $0 }
+        // A padded EmptyView still takes stack spacing. Count only gaps we actually draw.
+        let footerGap: CGFloat = heights[2] > 0 ? 12 : 0
+        VStack(alignment: .leading, spacing: 0) {
+            header.padding(.horizontal, 16).padding(.bottom, 12).onHeightChange { heights[0] = $0 }
             ScrollView {
                 content
                     .padding(.horizontal, 16)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .onHeightChange { heights[1] = $0 }
             }
-            footer.padding(.horizontal, 16).onHeightChange { heights[2] = $0 }
+            footer.padding(.horizontal, 16).onHeightChange { heights[2] = $0 }.padding(.top, footerGap)
         }
         .padding(.bottom, 16)
-        .preference(key: IdealHeight.self, value: heights.reduce(16, +) + 12 * CGFloat(heights.count { $0 > 0 } - 1))
+        .preference(key: IdealHeight.self, value: heights.reduce(16, +) + footerGap)
     }
 }
 
