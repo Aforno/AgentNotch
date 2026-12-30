@@ -41,13 +41,35 @@ struct ProviderContext {
         return context
     }
 
-    /// The conversation's title from the append-only `session_index.jsonl`; newest record wins.
+    /// Search the last 8 MiB of the append-only index for the newest usable title.
     static func codexTitle(_ sessionId: String, home: URL) -> String? {
-        guard !sessionId.contains("/"), !sessionId.contains("\n") else { return nil }
-        let records = jsonlTail(home.appendingPathComponent("session_index.jsonl"), containing: sessionId)
-        return records.lazy.compactMap { record in
-            record["id"]?.string == sessionId ? TaskTitle.displayable(record.string("thread_name", "threadName")) : nil
-        }.first
+        guard !sessionId.isEmpty, !sessionId.contains("/"), !sessionId.contains("\n"),
+              let file = try? FileHandle(forReadingFrom: home.appendingPathComponent("session_index.jsonl")) else { return nil }
+        defer { try? file.close() }
+        guard let end = try? file.seekToEnd() else { return nil }
+        let length = min(end, 8 << 20)
+        guard (try? file.seek(toOffset: end - length)) != nil,
+              var remaining = try? file.read(upToCount: Int(length)) else { return nil }
+
+        // As before, discard the first nonempty record when the read may have cut it in half.
+        if length < end {
+            remaining = remaining.drop(while: { $0 == 0x0A }).drop(while: { $0 != 0x0A })
+        }
+
+        // Search by ID so we only decode candidate lines, skipping each one in full.
+        let needle = Data(sessionId.utf8)
+        while let match = remaining.range(of: needle, options: .backwards) {
+            let newline = remaining[..<match.lowerBound].lastIndex(of: 0x0A)
+            let start = newline.map { $0 + 1 } ?? remaining.startIndex
+            let stop = remaining[match.upperBound...].firstIndex(of: 0x0A) ?? remaining.endIndex
+            let line = remaining[start..<stop]
+            remaining = remaining[..<start]
+            guard let record = try? JSONDecoder().decode(JSONValue.self, from: line),
+                  record["id"]?.string == sessionId,
+                  let title = TaskTitle.displayable(record.string("thread_name", "threadName")) else { continue }
+            return title
+        }
+        return nil
     }
 
     private struct CodexTurn: Hashable {
@@ -101,18 +123,6 @@ struct ProviderContext {
             suffix = data.prefix(min(boundary, chunk))
         }
         return nil
-    }
-
-    /// Records in the last 8 MiB of a JSONL file that mention `needle`, newest first.
-    private static func jsonlTail(_ url: URL, containing needle: String) -> [JSONValue] {
-        guard let handle = try? FileHandle(forReadingFrom: url), let end = try? handle.seekToEnd() else { return [] }
-        defer { try? handle.close() }
-        let start = end > 8 << 20 ? end - (8 << 20) : 0
-        guard (try? handle.seek(toOffset: start)) != nil, let data = try? handle.readToEnd() else { return [] }
-        let needle = Data(needle.utf8)
-        return data.split(separator: 0x0A).dropFirst(start > 0 ? 1 : 0).reversed()
-            .filter { $0.range(of: needle) != nil }
-            .compactMap { try? JSONDecoder().decode(JSONValue.self, from: $0) }
     }
 
     // MARK: Grok

@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Testing
 @testable import AgentsNotch
 
@@ -13,6 +14,30 @@ private func event(
 @MainActor
 struct SessionStoreTests {
     let store = SessionStore()
+
+    @Test func groupsReflectSettledDescendantsBeforeNotifyingReaders() {
+        let reply = PendingReply(title: "Allow?", kind: .permission(detail: "ls"))
+        store.ingest(event("leaf", .waitingForUser, at: 1, parent: "child", reply: reply))
+        store.ingest(event("child", .running, at: 2, parent: "root"))
+        #expect(store.groups.map(\.id) == ["child"])
+        var group: SessionGroup?
+        store.onChange = { [weak store] in group = store?.group(containing: "leaf") }
+        store.ingest(event("root", .failed, at: 3))
+        #expect(group?.members.map(\.id) == ["root", "child", "leaf"])
+        #expect(group?.members.allSatisfy { $0.state == .failed && $0.pendingReply == nil } == true)
+        store.prune(completedBefore: Date(timeIntervalSince1970: 4))
+        #expect(store.groups.isEmpty)
+    }
+
+    @Test func readingGroupsAfterAnEarlierReaderStillTracksChanges() async {
+        store.ingest(event("a", .running, at: 1))
+        #expect(store.userGroups.map(\.id) == ["a"])
+        await confirmation("Observed a change to the group") { changed in
+            _ = withObservationTracking { store.userGroups } onChange: { changed() }
+            store.ingest(event("a", .editing, at: 2))
+        }
+        #expect(store.userGroups.first?.root.state == .editing)
+    }
 
     @Test func turnRunsToCompletion() {
         store.ingest(event("a", .thinking, hook: .userPromptSubmit, at: 1))

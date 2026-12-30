@@ -82,6 +82,40 @@ struct HookMapperTests {
         }
     }
 
+    @Test func codexTitleFindsTheNewestUsableExactMatch() throws {
+        let directory = home.appendingPathExtension(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let index = directory.appendingPathComponent("session_index.jsonl")
+        let rows = #"""
+        {"id":"target","thread_name":"Original"}
+        {"id":"target","threadName":"Renamed"}
+        {"id":"target","thread_name":"Untitled task"}
+        {"id":"target-extra","thread_name":"Mentions target"}
+        {"id":"target","thread_name":
+        """#
+        try Data(rows.utf8).write(to: index)
+        #expect(ProviderContext.codexTitle("target", home: directory) == "Renamed")
+        #expect(ProviderContext.codexTitle("unknown", home: directory) == nil)
+
+        let updated = rows + "\n" + #"{"id":"target","thread_name":"Latest"}"#
+        try Data(updated.utf8).write(to: index)
+        #expect(ProviderContext.codexTitle("target", home: directory) == "Latest")
+    }
+
+    @Test(arguments: ["", "\n\n"])
+    func codexTitleSkipsTheFirstNonemptyRecordOfATruncatedIndex(_ leadingBreaks: String) throws {
+        let directory = home.appendingPathExtension(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let rows = leadingBreaks + #"{"id":"cut","thread_name":"Partial"}"# + "\n" + #"{"id":"next","thread_name":"Whole"}"# + "\n"
+        var data = Data(("prefix" + rows).utf8)
+        data.append(Data(repeating: 0x20, count: (8 << 20) - rows.utf8.count))
+        try data.write(to: directory.appendingPathComponent("session_index.jsonl"))
+        #expect(ProviderContext.codexTitle("cut", home: directory) == nil)
+        #expect(ProviderContext.codexTitle("next", home: directory) == "Whole")
+    }
+
     @Test func codexFindsAutoReviewAcrossChunkBoundariesInLongTurns() throws {
         let url = home.appendingPathExtension(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }

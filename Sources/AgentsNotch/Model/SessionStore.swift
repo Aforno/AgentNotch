@@ -12,12 +12,12 @@ struct SessionGroup: Identifiable, Equatable {
     var updatedAt: Date { members.map(\.updatedAt).max() ?? root.updatedAt }
 }
 
-/// Owns every session. Views read the derived lists directly; sessions number
-/// in the dozens, so nothing is cached.
+/// Owns every session and shares one ordered group snapshot across readers.
 @Observable
 @MainActor
 final class SessionStore {
     private(set) var sessions: [AgentSession] = []
+    private(set) var groups: [SessionGroup] = []
     /// Called after every mutation, for persistence and timers.
     @ObservationIgnored var onChange: () -> Void = {}
 
@@ -114,8 +114,21 @@ final class SessionStore {
         return activeSessions.sorted { $0.updatedAt > $1.updatedAt }.map(\.provider).filter { seen.insert($0).inserted }
     }
 
+    var userGroups: [SessionGroup] { groups.filter { !$0.root.isInternalHelper } }
+
+    func group(containing id: String) -> SessionGroup? {
+        groups.first { $0.members.contains { $0.id == id } }
+    }
+
+    private func commit() {
+        settleChildrenOfFinishedParents()
+        sessions.sort(by: Self.ordersSessions)
+        groups = makeGroups()
+        onChange()
+    }
+
     /// Session trees, attention first, then active, then most recent.
-    var groups: [SessionGroup] {
+    private func makeGroups() -> [SessionGroup] {
         let ids = Set(sessions.map(\.id))
         let children = Dictionary(grouping: sessions.filter { $0.parentSessionId.map(ids.contains) == true }) {
             $0.parentSessionId ?? ""
@@ -130,21 +143,12 @@ final class SessionStore {
         return roots.map(tree).filter { !$0.isEmpty }.map(SessionGroup.init).sorted(by: Self.ordersGroups)
     }
 
-    var userGroups: [SessionGroup] { groups.filter { !$0.root.isInternalHelper } }
-
-    func group(containing id: String) -> SessionGroup? {
-        groups.first { $0.members.contains { $0.id == id } }
-    }
-
-    private func commit() {
-        settleChildrenOfFinishedParents()
-        sessions.sort(by: Self.ordersSessions)
-        onChange()
-    }
-
     /// No subagent stays active under a finished parent, whatever order their events arrived in.
     private func settleChildrenOfFinishedParents() {
-        for group in groups where group.members.contains(where: \.state.isTerminal) {
+        // Only build the pre-settlement trees when a child actually needs to finish.
+        let parents = Set(sessions.lazy.filter(\.isActive).compactMap(\.parentSessionId))
+        guard !parents.isEmpty, sessions.contains(where: { $0.state.isTerminal && parents.contains($0.id) }) else { return }
+        for group in makeGroups() where group.members.contains(where: \.state.isTerminal) {
             for member in group.members where member.isActive {
                 guard let parent = session(member.parentSessionId), parent.state.isTerminal,
                       let index = sessions.firstIndex(where: { $0.id == member.id }) else { continue }
