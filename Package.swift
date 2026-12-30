@@ -31,8 +31,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "AgentsNotchHook",
-            dependencies: ["AgentsNotchCore"],
-            swiftSettings: [.swiftLanguageMode(.v6)]
+            dependencies: []
         ),
         .testTarget(
             name: "AgentsNotchTests",

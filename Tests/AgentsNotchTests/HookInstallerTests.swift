@@ -74,11 +74,14 @@ struct HookInstallerTests {
     @Test func openCodePluginReflectsAnswerMode() async throws {
         let url = AgentProvider.openCode.hooksURL(home: home)
         try await installer.install(.openCode, answering: false)
-        #expect(try String(contentsOf: url, encoding: .utf8).contains("const answering = false"))
+        let passive = try String(contentsOf: url, encoding: .utf8)
+        #expect(passive.contains("const answering = false"))
+        #expect(passive.contains("Bun.connect"))
+        #expect(!passive.contains("Bun.spawn"))
         try await installer.install(.openCode, answering: true)
         let source = try String(contentsOf: url, encoding: .utf8)
         #expect(source.contains("const answering = true"))
-        #expect(source.contains("\"--answer\""))
+        #expect(source.contains("encodeFrame(payload, true)"))
     }
 
     @Test func refreshLeavesUninstalledProvidersAlone() async throws {
