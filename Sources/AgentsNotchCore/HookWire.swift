@@ -40,6 +40,10 @@ public struct HookRequest: Codable, Sendable {
     /// Answer-mode relays give up 10 s before the provider's 120 s hook budget.
     public static let answerTimeoutSeconds = 110
 
+    /// Settings checks the round trip with an acknowledgement distinct from every offline fallback.
+    public static let probeEvent = "AgentNotchRelayTest"
+    public static let probeResponse = Data("{\"agentNotch\":\"ok\"}\n".utf8)
+
     /// Stdout for a hook the app did not answer. Claude wants silence, Antigravity
     /// Stop needs an explicit decision, everyone else accepts an empty object.
     public static func passiveResponse(provider: String?, event: String?) -> Data {

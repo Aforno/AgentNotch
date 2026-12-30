@@ -27,16 +27,7 @@ struct ActivityDetailView: View {
                             Spacer()
                             PromptCountdown(createdAt: reply.createdAt)
                         }
-                        Text(reply.title).font(Fonts.subtitle).fixedSize(horizontal: false, vertical: true)
-                        if let detail = reply.detail {
-                            Text(detail)
-                                .font(Fonts.mono)
-                                .foregroundStyle(Palette.secondaryText)
-                                .textSelection(.enabled)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .card(padding: 8)
-                        }
-                        ReplyActions(reply: reply) { runtime.answer(session, $0) }.id(reply.id)
+                        ReplyContent(reply: reply) { runtime.answer(session, $0) }.id(reply.id)
                     }
                     .card()
                 }
@@ -73,6 +64,7 @@ struct ActivityDetailView: View {
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .disabled(!path.hasPrefix("/"))
                             .help(path)
                         }
                     }
@@ -125,9 +117,13 @@ struct ActivityDetailView: View {
                 Text(session.state.displayName).foregroundStyle(session.state.color)
                 Text("·").foregroundStyle(Palette.quaternaryText)
                 ElapsedLabel(since: session.updatedAt, phrased: true)
-                if let duration = Self.durationSummary(for: session) {
-                    Text("·").foregroundStyle(Palette.quaternaryText)
-                    Text(duration).monospacedDigit()
+                TimelineView(.animation(minimumInterval: 1, paused: !session.isActive)) { context in
+                    if let duration = Self.durationSummary(for: session, at: context.date) {
+                        HStack(spacing: 6) {
+                            Text("·").foregroundStyle(Palette.quaternaryText)
+                            Text(duration).monospacedDigit()
+                        }
+                    }
                 }
             }
             .foregroundStyle(Palette.secondaryText)

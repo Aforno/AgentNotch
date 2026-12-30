@@ -28,6 +28,20 @@ struct SessionStoreTests {
         #expect(store.session("a")?.state == .thinking)
     }
 
+    @Test(arguments: [AgentState.completed, .failed])
+    func closingTheSessionPreservesTheTurnOutcome(_ outcome: AgentState) throws {
+        var stop = event("a", outcome, hook: outcome == .failed ? .stopFailure : .stop, at: 5)
+        stop.activity = outcome == .failed ? "Usage limit reached" : "Tests passed"
+        store.ingest(stop)
+        store.ingest(event("a", .completed, hook: .sessionEnd, at: 100))
+        let session = try #require(store.session("a"))
+        #expect(session.state == outcome)
+        #expect(session.activity == stop.activity)
+        #expect(session.completedAt == stop.timestamp)
+        #expect(session.updatedAt == stop.timestamp)
+        #expect(session.events.first?.hook == .sessionEnd)
+    }
+
     @Test func onlyANewTurnReopensAFinishedSession() {
         store.ingest(event("a", .completed, hook: .stop, at: 1))
         store.ingest(event("a", .executingTool, hook: .preToolUse, at: 2))
@@ -42,6 +56,23 @@ struct SessionStoreTests {
         #expect(store.session("a")?.state == .executingTool)
     }
 
+    @Test func editsKeepTheirOriginalWorkingDirectoryAndUpgradeSavedRelativePaths() throws {
+        var edit = event("a", .editing, at: 1)
+        edit.file = "Sources/Example.swift"
+        var session = AgentSession(event: edit)
+        #expect(session.recentFiles == ["Sources/Example.swift"])
+        session.cwd = "/work/one"
+        let history = try JSONEncoder().encode(session)
+        session = try JSONDecoder().decode(AgentSession.self, from: history)
+        #expect(session.recentFiles == ["/work/one/Sources/Example.swift"])
+        edit.cwd = "/work/two"
+        edit.file = "./Sources/Example.swift"
+        session.apply(edit)
+        edit.file = "/work/two/Sources/Example.swift"
+        session.apply(edit)
+        #expect(session.recentFiles == ["/work/two/Sources/Example.swift", "/work/one/Sources/Example.swift"])
+    }
+
     @Test func pendingReplySurvivesConcurrentToolEvents() {
         let reply = PendingReply(title: "Allow?", kind: .permission(detail: "ls"))
         store.ingest(event("a", .waitingForUser, hook: .permissionRequest, at: 2, reply: reply))
@@ -49,6 +80,50 @@ struct SessionStoreTests {
         #expect(store.session("a")?.state == .waitingForUser)
         store.removePendingReply(reply.id)
         #expect(store.session("a")?.pendingReply == nil)
+    }
+
+    @Test func retiredRequestsCannotBlockAnotherTurn() {
+        let reply = PendingReply(title: "Allow?", kind: .permission(detail: "ls"))
+        let request = event("a", .waitingForUser, hook: .permissionRequest, at: 2, reply: reply)
+        store.ingest(request)
+        store.ingest(event("a", .thinking, hook: .userPromptSubmit, at: 3))
+        #expect(store.session("a")?.totalWaitingDuration() == 1)
+        store.ingest(request)
+        #expect(store.session("a")?.state == .thinking)
+        #expect(store.session("a")?.pendingReply == nil)
+        store.ingest(event("a", .completed, hook: .stop, at: 4))
+        store.ingest(event("a", .waitingForUser, hook: .permissionRequest, at: 5, reply: reply))
+        #expect(store.session("a")?.state == .completed)
+        #expect(store.session("a")?.pendingReply == nil)
+    }
+
+    @Test func simultaneousRequestsSurviveOpenCodeBusySignals() {
+        let first = PendingReply(title: "Allow?", kind: .permission(detail: "ls"))
+        let second = PendingReply(title: "Allow?", kind: .permission(detail: "pwd"))
+        for reply in [first, second] {
+            var request = event("a", .waitingForUser, hook: .permissionRequest, at: 2, reply: reply)
+            request.provider = .openCode
+            store.ingest(request)
+        }
+        var busy = event("a", .thinking, hook: .userPromptSubmit, at: 3)
+        busy.provider = .openCode
+        store.ingest(busy)
+        #expect(store.session("a")?.state == .waitingForUser)
+        #expect(store.session("a")?.pendingReplies == [first, second])
+    }
+
+    @Test func delayedTurnStartRetiresOnlyOlderRequestsAndRevealsNewerActivity() {
+        let reply = PendingReply(title: "Allow command?", kind: .permission(detail: "ls"))
+        store.ingest(event("a", .waitingForUser, hook: .permissionRequest, at: 2, reply: reply))
+        store.ingest(event("a", .editing, hook: .preToolUse, at: 4))
+        store.ingest(event("a", .thinking, hook: .userPromptSubmit, at: 3))
+        #expect(store.session("a")?.pendingReply == nil)
+        #expect(store.session("a")?.state == .editing)
+        #expect(store.session("a")?.totalWaitingDuration() == 1)
+
+        store.ingest(event("a", .waitingForUser, hook: .permissionRequest, at: 6, reply: reply))
+        store.ingest(event("a", .thinking, hook: .userPromptSubmit, at: 5))
+        #expect(store.session("a")?.pendingReply == reply)
     }
 
     @Test func sessionEndForAnUnseenSessionIsDropped() {
@@ -72,14 +147,21 @@ struct SessionStoreTests {
         #expect(store.attentionSessions.map(\.id) == ["ask"])
     }
 
-    @Test func restoreClearsRepliesAndMarksActiveSessionsUnverified() {
-        var session = AgentSession(event: event("a", .running, at: 1))
-        session.pendingReplies = [PendingReply(title: "Allow?", kind: .elicitation)]
-        store.restore([session])
-        #expect(store.session("a")?.state == .unknown)
+    @Test func restoredActiveSessionsReconnectWithoutStaleWaits() {
+        let reply = PendingReply(title: "Allow?", kind: .elicitation)
+        var session = AgentSession(event: event("a", .waitingForUser, at: 1, reply: reply))
+        session.apply(event("a", .running, hook: .postToolUse, at: 5))
+        store.restore([session, AgentSession(event: event("b", .running, at: 3))])
+        #expect(store.sessions.allSatisfy { $0.state == .unknown })
+        #expect(store.attentionSessions.isEmpty)
         #expect(store.session("a")?.pendingReplies.isEmpty == true)
+        #expect(store.session("a")?.waitingSince == nil)
+        #expect(store.session("a")?.totalWaitingDuration() == 4)
+        store.ingest(event("b", .thinking, hook: .userPromptSubmit, at: 6))
         store.completeUnknown()
         #expect(store.session("a")?.state == .completed)
+        #expect(store.session("a")?.completedAt == session.updatedAt)
+        #expect(store.session("b")?.state == .thinking)
     }
 
     @Test func pruneKeepsActiveAndRecentSessions() {

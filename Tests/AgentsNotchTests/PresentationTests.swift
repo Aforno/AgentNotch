@@ -161,6 +161,25 @@ struct PresentationTests {
         var child = long
         child.parentSessionId = "codex:0"
         #expect(!Notifications.shouldNotifyCompletion(child))
+
+        long.apply(AgentEvent(sessionId: long.id, provider: .codex, hook: .userPromptSubmit, state: .thinking,
+                              activity: "Follow up", timestamp: start.addingTimeInterval(600)))
+        long.complete(at: start.addingTimeInterval(603))
+        #expect(!Notifications.shouldNotifyCompletion(long))
+    }
+
+    @Test func notificationActionsOnlyTargetTheCurrentPermission() {
+        var waiting = session("s", .waitingForUser)
+        let first = PendingReply(title: "First", kind: .permission(detail: "ls"))
+        let second = PendingReply(title: "Second", kind: .permission(detail: "pwd"))
+        waiting.pendingReplies = [first, second]
+        #expect(waiting.permissionReplyID == second.id)
+        waiting.pendingReplies.append(PendingReply(title: "Plan", kind: .plan(nil)))
+        #expect(waiting.permissionReplyID == nil)
+        waiting.pendingReplies = [first]
+        #expect(waiting.permissionReplyID == first.id)
+        waiting.complete(at: .now)
+        #expect(waiting.permissionReplyID == nil)
     }
 
     @Test func promptCountdownFormatsAndClampsAtZero() {

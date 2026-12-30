@@ -40,6 +40,11 @@ Each hook invocation opens one connection:
   `AGENTS_NOTCH_APPLICATION_URL` (HTTPS links on the provider's own domains).
 - `payload`: capped at 1 MiB. Larger inputs are drained and answered passively.
 
+The **Test** button in Settings sends the reserved event `AgentNotchRelayTest`
+with empty stdin. The app replies with `{"agentNotch":"ok"}` and a newline.
+This distinguishes a live listener from the relay's offline fallback without
+recording a provider event or changing the connection status.
+
 ## Answers
 
 When `answer` is true, the provider supports answers (Codex, Claude Code, or
@@ -51,7 +56,8 @@ If the relay disconnects first, the app dismisses the prompt. The relay times
 out after 110 seconds (10 seconds inside the 120-second hook budget) and prints
 the passive response so the provider falls back to its own prompt. Enabling
 Privacy mode or disabling Answer from the notch releases held connections
-immediately.
+immediately. When a turn ends or a new turn supersedes a request, the app
+returns the provider's passive response on the retired connection.
 
 ## Passive responses
 

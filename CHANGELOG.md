@@ -6,6 +6,23 @@ use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Approval buttons fit short prompts, and pinned details show the command,
+  plan, or full question before you answer. Passive alerts no longer hide
+  requests you can answer.
+- Notification actions and keyboard shortcuts apply only to the request you
+  saw. Ending a turn or its parent releases outstanding hooks immediately.
+- Reopening the app clears stale approval prompts. Closing a session preserves
+  its result and finish time. Long-task alerts measure the current turn.
+- Activity Center shows matching subagents, respects collapsed search results,
+  and limits navigation and Delete to the focused list. Live durations update
+  while you wait. Relative file links open in the agent's working directory.
+- The notch dismisses on clicks in other Agent Notch windows and follows the
+  pointer over those windows. Settings reports global shortcut conflicts.
+- The integration test now requires a reply from the running app and leaves
+  the last real provider event unchanged.
+
 ## [0.4.1] - 2026-12-11
 
 ### Added

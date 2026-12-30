@@ -45,22 +45,8 @@ struct PromptView: View {
         } content: {
             if isPrivate {
                 Text("Approve in the source app").font(Fonts.bodyEmphasis).foregroundStyle(Palette.secondaryText)
-            } else if let reply = session.pendingReply {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(reply.title).font(Fonts.subtitle).fixedSize(horizontal: false, vertical: true)
-                    if let detail = reply.detail {
-                        Text(detail)
-                            .font(Fonts.mono)
-                            .foregroundStyle(Palette.secondaryText)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .card(padding: 8)
-                    }
-                    if canAnswer {
-                        ReplyActions(reply: reply, showsKeys: wantsKeyboard && focused) { runtime.answer(session, $0) }
-                            .id(reply.id)
-                    }
-                }
+            } else if canAnswer, let reply = session.pendingReply {
+                ReplyContent(reply: reply, showsKeys: wantsKeyboard && focused) { runtime.answer(session, $0) }
             }
         }
         .focusable()
@@ -74,8 +60,8 @@ struct PromptView: View {
             wantsKeyboard = true
             focused = true
         })
-        .onKeyPress { press in
-            guard wantsKeyboard else { return .ignored }
+        .onKeyPress(phases: .down) { press in
+            guard wantsKeyboard, press.modifiers.isDisjoint(with: [.command, .control, .option, .shift]) else { return .ignored }
             if count > 1, let step = Self.pageOffset(for: press) {
                 onPage(step)
                 return .handled
@@ -121,8 +107,8 @@ struct PromptCountdown: View {
     }
 }
 
-/// The answers a prompt accepts, as buttons.
-struct ReplyActions: View {
+/// Keep the request and its actions together on every surface where it can be answered.
+struct ReplyContent: View {
     let reply: PendingReply
     /// Keycaps show only where the key handler is installed and focused.
     var showsKeys = false
@@ -130,6 +116,21 @@ struct ReplyActions: View {
     @State private var selections: [String: Set<String>] = [:]
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(reply.title).font(Fonts.subtitle).fixedSize(horizontal: false, vertical: true)
+            if let detail = reply.detail {
+                Text(detail)
+                    .font(Fonts.mono)
+                    .foregroundStyle(Palette.secondaryText)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .card(padding: 8)
+            }
+            actions
+        }
+    }
+
+    @ViewBuilder private var actions: some View {
         switch reply.kind {
         case .permission:
             buttons(deny: "Deny", allow: "Allow")
@@ -144,7 +145,7 @@ struct ReplyActions: View {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(questions) { question in
                     if questions.count > 1 {
-                        Text(question.header ?? question.text).font(Fonts.captionEmphasis).foregroundStyle(Palette.secondaryText)
+                        Text(question.text).font(Fonts.captionEmphasis).fixedSize(horizontal: false, vertical: true)
                     }
                     ForEach(Array(question.options.enumerated()), id: \.element.id) { index, option in
                         let picked = selections[question.text]?.contains(option.label) == true
@@ -159,7 +160,13 @@ struct ReplyActions: View {
                     }
                 }
                 if questions.count > 1 || questions.contains(where: \.allowsMultiple) {
-                    action("Submit answers", style: .prominent) { answer(.answers(selections.mapValues(Array.init))) }
+                    action("Submit answers", style: .prominent) {
+                        var answers: [String: [String]] = [:]
+                        for question in questions {
+                            answers[question.text] = question.options.map(\.label).filter { selections[question.text]?.contains($0) == true }
+                        }
+                        answer(.answers(answers))
+                    }
                         .disabled(!questions.allSatisfy { selections[$0.text]?.isEmpty == false })
                 }
             }

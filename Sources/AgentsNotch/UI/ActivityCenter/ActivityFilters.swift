@@ -46,20 +46,19 @@ struct ProjectSection: Identifiable {
     let groups: [SessionGroup]
 }
 
-/// Every Activity Center filter. Sections and counts are derived per render:
-/// history holds at most a week of sessions.
-struct ActivityQuery {
+/// Every filter shared by the Activity Center sidebar and its header counts.
+struct ActivityQuery: Equatable {
     var search = ""
     var provider: AgentProvider?
     var status = StatusFilter.all
     var project: String?
     var date = DateFilter.all
 
-    var isFiltered: Bool { provider != nil || status != .all || project != nil || date != .all }
+    var isFiltered: Bool { search.nonEmpty != nil || provider != nil || status != .all || project != nil || date != .all }
 
     /// Matches every filter except status, so the header counts match the list their chips produce.
     func matchesContext(_ session: AgentSession, in group: SessionGroup) -> Bool {
-        let query = search.trimmingCharacters(in: .whitespaces)
+        let query = search.nonEmpty ?? ""
         return (provider.map { $0 == session.provider } ?? true)
             && (project.map { $0 == Self.projectKey(group.root) } ?? true)
             && date.includes(session.updatedAt)
@@ -85,9 +84,43 @@ struct ActivityQuery {
     static func projectTitle(_ root: AgentSession) -> String { root.projectName ?? root.provider.displayName }
 }
 
+/// Keeps the sidebar, keyboard navigation and selection in the same display order.
+struct ActivityRows {
+    let sections: [ProjectSection]
+    let sessions: [AgentSession]
+    let expanded: Set<String>
+    private let contextOnly: Set<String>
+
+    init(_ groups: [SessionGroup], query: ActivityQuery, grouped: Bool,
+         expanded: Set<String> = [], collapsedMatches: Set<String> = []) {
+        sections = query.sections(groups)
+        let groups = sections.flatMap(\.groups)
+        // Every child in a filtered section matches. Its root can be there just for context.
+        let context = Set(groups.filter { !query.matches($0.root, in: $0) }.map(\.id))
+        contextOnly = context
+        if grouped {
+            let open = query.isFiltered ? Set(groups.map(\.id)).subtracting(collapsedMatches) : expanded
+            self.expanded = open
+            sessions = groups.flatMap { open.contains($0.id) ? $0.members : [$0.root] }
+        } else {
+            self.expanded = []
+            sessions = groups.flatMap(\.members).filter { !context.contains($0.id) }.sorted { $0.updatedAt > $1.updatedAt }
+        }
+    }
+
+    /// Keep a matching selection across filters, otherwise prefer a visible hit over its parent.
+    func preferredSelection(keeping id: String?) -> String? {
+        if let id, !contextOnly.contains(id), sessions.contains(where: { $0.id == id }) { return id }
+        if let id, contextOnly.contains(id), expanded.contains(id),
+           let group = sections.lazy.flatMap(\.groups).first(where: { $0.id == id }),
+           let child = group.members.dropFirst().first { return child.id }
+        return sessions.first { !contextOnly.contains($0.id) }?.id ?? sessions.first?.id
+    }
+}
+
 private extension AgentSession {
     var searchText: String {
-        var fields: [String] = [task, activity, cwd ?? "", provider.displayName, agentRole ?? "", plan?.title ?? ""]
+        var fields: [String] = [task, activity, projectName ?? "", cwd ?? "", provider.displayName, agentRole ?? "", plan?.title ?? ""]
         fields.append(contentsOf: recentFiles)
         fields.append(contentsOf: events.map(\.activity))
         if let plan { fields.append(contentsOf: plan.steps.map(\.title)) }

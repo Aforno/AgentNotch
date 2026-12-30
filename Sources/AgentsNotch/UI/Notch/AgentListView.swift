@@ -49,7 +49,9 @@ struct AgentListView: View {
 
     /// "Claude finished 2m ago · repo", so an empty list still says what just happened.
     private var emptyState: some View {
-        let last = runtime.store.userGroups.map(\.root).first { !$0.isActive }
+        let last = runtime.store.userGroups.map(\.root).filter { !$0.isActive }.max {
+            ($0.completedAt ?? $0.updatedAt) < ($1.completedAt ?? $1.updatedAt)
+        }
         let title = last.map { session in
             let verb = session.state == .failed ? "failed" : "finished"
             let age = ElapsedLabel.phrase(Date().timeIntervalSince(session.completedAt ?? session.updatedAt))

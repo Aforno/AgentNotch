@@ -58,7 +58,10 @@ struct AgentSession: Codable, Hashable, Identifiable, Sendable {
         completedAt = try container.decodeIfPresent(Date.self, forKey: .completedAt)
         cwd = try container.decodeIfPresent(String.self, forKey: .cwd)
         projectName = try container.decodeIfPresent(String.self, forKey: .projectName)
-        recentFiles = try container.decodeIfPresent([String].self, forKey: .recentFiles) ?? []
+        let files = try container.decodeIfPresent([String].self, forKey: .recentFiles) ?? []
+        let directory = cwd
+        var seen = Set<String>()
+        recentFiles = files.map { Self.filePath($0, in: directory) }.filter { seen.insert($0).inserted }
         events = try container.decodeIfPresent([AgentEvent].self, forKey: .events) ?? []
         applicationURL = try container.decodeIfPresent(URL.self, forKey: .applicationURL)
         origin = try container.decodeIfPresent(AgentOrigin.self, forKey: .origin)
@@ -94,19 +97,39 @@ struct AgentSession: Codable, Hashable, Identifiable, Sendable {
     mutating func apply(_ event: AgentEvent) -> Bool {
         defer { record(event) }
         startedAt = min(startedAt, event.timestamp)
-        if event.hook == .userPromptSubmit {
-            turnStartedAt = max(turnStartedAt ?? .distantPast, event.timestamp)
+        // OpenCode also emits a prompt-less submit for busy signals and individual permission replies.
+        if event.hook == .userPromptSubmit, event.timestamp > (turnStartedAt ?? .distantPast),
+           provider != .openCode || event.task != nil || state.isTerminal {
+            turnStartedAt = event.timestamp
+            retireEarlierRequests(before: event)
         }
         guard advances(to: event) else {
             mergeContext(event)
             if cwd == nil { setDirectory(event.cwd) }
             if event.timestamp >= updatedAt { mergeExecution(event) }
-            if event.state == .waitingForUser, let reply = event.pendingReply { addReply(reply) }
             return false
         }
         mergeContext(event)
         advance(with: event)
         return true
+    }
+
+    /// Tool activity can overtake a new turn's submit hook while an older permission is held.
+    private mutating func retireEarlierRequests(before submit: AgentEvent) {
+        guard !pendingReplies.isEmpty else { return }
+        let newer = events.prefix { $0.timestamp >= submit.timestamp }
+        let current = Set(newer.compactMap { $0.pendingReply?.id })
+        pendingReplies.removeAll { !current.contains($0.id) }
+        if let reply = pendingReply {
+            activity = reply.title
+        } else if submit.timestamp < updatedAt {
+            // The submit itself won't advance the session. Reveal the activity that superseded it.
+            let latest = newer.first { $0.state.isActive && $0.hook != .sessionStart } ?? submit
+            finishWaiting(at: submit.timestamp)
+            state = latest.state
+            activity = latest.activity
+            if state == .waitingForUser { waitingSince = latest.timestamp }
+        }
     }
 
     mutating func complete(as terminal: AgentState = .completed, at date: Date) {
@@ -122,7 +145,8 @@ struct AgentSession: Codable, Hashable, Identifiable, Sendable {
 
     /// Cold start: keep recency and text, but stop claiming the agent is working.
     mutating func markUnknown() {
-        guard isActive, state != .waitingForUser else { return }
+        guard isActive else { return }
+        finishWaiting(at: updatedAt)
         state = .unknown
     }
 
@@ -139,19 +163,21 @@ struct AgentSession: Codable, Hashable, Identifiable, Sendable {
 
     private func advances(to event: AgentEvent) -> Bool {
         let terminal = event.state.isTerminal
-        // A completion from before the latest prompt belongs to an older turn.
-        if terminal, let turnStartedAt, event.timestamp < turnStartedAt { return false }
+        // Closing an idle client must not replace the turn's outcome or extend its duration.
+        if state.isTerminal, event.hook == .sessionEnd, event.state == .completed { return false }
+        // A completion or permission from before the latest prompt belongs to an older turn.
+        if terminal || event.state == .waitingForUser, let turnStartedAt, event.timestamp < turnStartedAt { return false }
         if ignoresGrokSettlement(event) { return false }
         let starts = event.hook == .sessionStart || event.hook == .subagentStart
         // Delayed SessionStart must never rewind progressed work or clear a wait.
         if starts, !terminal, isActive, state != .starting, state != .unknown { return false }
         let resumes = starts || event.hook == .userPromptSubmit
-        // A same-instant event must not hide a prompt that is still waiting.
-        if event.timestamp == updatedAt, state == .waitingForUser, !terminal, !resumes { return false }
         // Only an explicit new turn reopens a finished session.
         if state.isTerminal, !terminal, !resumes { return false }
         // A registered reply may arrive after a concurrent tool event.
         if event.state == .waitingForUser, event.pendingReply != nil { return true }
+        // A same-instant event must not hide a prompt that is still waiting.
+        if event.timestamp == updatedAt, state == .waitingForUser, !terminal, !resumes { return false }
         // Concurrent hooks reorder; a terminal event still wins over activity.
         return event.timestamp >= updatedAt || (isActive && terminal)
     }
@@ -169,7 +195,7 @@ struct AgentSession: Codable, Hashable, Identifiable, Sendable {
     private mutating func advance(with event: AgentEvent) {
         // Other tools may finish while a permission hook is still blocked.
         let keepsWait = state == .waitingForUser && !pendingReplies.isEmpty
-            && event.state.isActive && event.state != .waitingForUser
+            && event.state.isActive && event.pendingReply == nil
         if !keepsWait {
             if state == .waitingForUser, event.state != .waitingForUser {
                 finishWaiting(at: event.timestamp)
@@ -183,7 +209,8 @@ struct AgentSession: Codable, Hashable, Identifiable, Sendable {
         completedAt = state.isTerminal ? event.timestamp : nil
         setDirectory(event.cwd)
         if let file = event.file?.nonEmpty {
-            recentFiles = Array(([file] + recentFiles.filter { $0 != file }).prefix(Self.historyLimit))
+            let path = Self.filePath(file, in: cwd)
+            recentFiles = Array(([path] + recentFiles.filter { $0 != path }).prefix(Self.historyLimit))
         }
         mergeExecution(event)
         if state == .completed { settlePlan(at: event.timestamp) }
@@ -209,6 +236,13 @@ struct AgentSession: Codable, Hashable, Identifiable, Sendable {
         guard let directory = directory?.nonEmpty, directory != cwd else { return }
         cwd = directory
         projectName = ProjectIdentity.name(of: directory)
+    }
+
+    /// Resolve patch paths while we still know the agent's working directory for that edit.
+    private static func filePath(_ file: String, in directory: String?) -> String {
+        guard !file.hasPrefix("/"), let directory, directory.hasPrefix("/") else { return file }
+        let base = URL(fileURLWithPath: directory, isDirectory: true)
+        return URL(fileURLWithPath: file, isDirectory: false, relativeTo: base).standardizedFileURL.path
     }
 
     private mutating func mergeExecution(_ event: AgentEvent) {

@@ -31,13 +31,13 @@ final class NotchPanelController: NSWindowController {
         NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
         ) { [weak self] _ in MainActor.assumeIsolated { self?.refresh() } }
-        // Following the pointer between displays needs to see it move.
+        // The global monitor does not see moves over our own windows.
         NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, DisplayPreference.current == .pointer,
-                      !self.geometry.screenFrame.contains(NSEvent.mouseLocation) else { return }
-                self.refresh()
-            }
+            MainActor.assumeIsolated { self?.followPointer() }
+        }
+        NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { [weak self] event in
+            MainActor.assumeIsolated { self?.followPointer() }
+            return event
         }
         refresh()
     }
@@ -53,6 +53,11 @@ final class NotchPanelController: NSWindowController {
     func show() {
         guard isSurfaceEnabled else { return }
         window?.orderFrontRegardless()
+    }
+
+    private func followPointer() {
+        guard DisplayPreference.current == .pointer, !geometry.screenFrame.contains(NSEvent.mouseLocation) else { return }
+        refresh()
     }
 
     /// Re-reads the display and preferences; updates the shared display model

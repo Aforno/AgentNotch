@@ -39,7 +39,7 @@ final class GlobalShortcut {
         case notchToggle = 2
     }
 
-    private var hotKeys: [Slot: EventHotKeyRef] = [:]
+    private var hotKeys: [Slot: (choice: GlobalShortcutChoice, ref: EventHotKeyRef)] = [:]
     private let onTrigger: (Slot) -> Void
 
     init(onTrigger: @escaping (Slot) -> Void) {
@@ -57,18 +57,22 @@ final class GlobalShortcut {
             MainActor.assumeIsolated { shortcut.onTrigger(slot) }
             return noErr
         }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), nil)
-        register(.current(for: AppPreferences.Key.globalActivityShortcut), for: .activityCenter)
-        register(.current(for: AppPreferences.Key.globalNotchShortcut), for: .notchToggle)
     }
 
-    func register(_ choice: GlobalShortcutChoice, for slot: Slot) {
-        if let existing = hotKeys.removeValue(forKey: slot) { UnregisterEventHotKey(existing) }
-        guard let binding = choice.binding else { return }
+    /// Keep the working shortcut until Carbon accepts its replacement.
+    func register(_ choice: GlobalShortcutChoice, for slot: Slot) -> Bool {
+        guard let binding = choice.binding else {
+            if let existing = hotKeys.removeValue(forKey: slot) { UnregisterEventHotKey(existing.ref) }
+            return true
+        }
+        if hotKeys[slot]?.choice == choice { return true }
+        guard !hotKeys.values.contains(where: { $0.choice == choice }) else { return false }
         var ref: EventHotKeyRef?
         let id = EventHotKeyID(signature: 0x414E_4F54, id: slot.rawValue)
-        if RegisterEventHotKey(UInt32(binding.key), UInt32(binding.modifiers), id, GetApplicationEventTarget(), 0, &ref) == noErr,
-           let ref {
-            hotKeys[slot] = ref
-        }
+        guard RegisterEventHotKey(UInt32(binding.key), UInt32(binding.modifiers), id, GetApplicationEventTarget(), 0, &ref) == noErr,
+              let ref else { return false }
+        if let existing = hotKeys[slot] { UnregisterEventHotKey(existing.ref) }
+        hotKeys[slot] = (choice, ref)
+        return true
     }
 }

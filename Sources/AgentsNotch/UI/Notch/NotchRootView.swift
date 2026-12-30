@@ -36,25 +36,25 @@ struct NotchRootView: View {
     @State private var morph = 0
     @State private var measuredHeight: CGFloat = 0
     @State private var glow: Double = 0
-    @State private var clickMonitor: Any?
+    @State private var clickMonitors: [Any] = []
     @AppStorage(AppPreferences.Key.animationsEnabled) private var animationsEnabled = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var store: SessionStore { runtime.store }
     private var motion: Bool { animationsEnabled && !reduceMotion }
     private var activeGroups: [SessionGroup] { store.userGroups.filter(\.isActive) }
-    private var focusedAttention: AgentSession? {
-        store.attentionSessions.first { $0.id == pagedID } ?? store.attentionSessions.first
-    }
+    /// Passive alerts have no pager. They must not cover an actionable request.
+    private var prompts: [AgentSession] { store.attentionSessions.filter { runtime.canAnswer($0) } }
+    private var focusedPrompt: AgentSession? { prompts.first { $0.id == pagedID } ?? prompts.first }
 
     private var presentation: Presentation {
         if let selectedID, store.session(selectedID) != nil { return .detail(selectedID) }
-        if let session = focusedAttention, runtime.canAnswer(session) { return .prompt(session.id) }
-        if focusedAttention == nil, let finishedID, store.session(finishedID)?.state.isTerminal == true {
+        if let session = focusedPrompt { return .prompt(session.id) }
+        if store.attentionSessions.isEmpty, let finishedID, store.session(finishedID)?.state.isTerminal == true {
             return .finished(finishedID)
         }
         if isHovering { return .list }
-        return focusedAttention.map { .prompt($0.id) } ?? .collapsed
+        return store.attentionSessions.first.map { .prompt($0.id) } ?? .collapsed
     }
 
     private var island: Island {
@@ -122,7 +122,7 @@ struct NotchRootView: View {
             try? await Task.sleep(for: .seconds(2.8))
             if !Task.isCancelled { animate { finishedID = nil } }
         }
-        .onChange(of: store.activeSessions.map(\.id)) { previous, current in
+        .onChange(of: store.activeSessions.filter { $0.state != .unknown }.map(\.id)) { previous, current in
             announceFinished(Set(previous).subtracting(current))
         }
         .onChange(of: store.attentionSessions.map(\.id)) { previous, current in
@@ -130,9 +130,13 @@ struct NotchRootView: View {
                 glow = 1
                 withAnimation(.easeOut(duration: 1.4).delay(0.25)) { glow = 0 }
             }
-            if let pagedID, !current.contains(pagedID) { self.pagedID = nil }
+            if let pagedID, !prompts.contains(where: { $0.id == pagedID }) { self.pagedID = nil }
         }
-        .onChange(of: selectedID == nil) { _, unpinned in watchOutsideClicks(!unpinned) }
+        .onChange(of: store.session(selectedID)?.id) {
+            if let selectedID, store.session(selectedID) == nil { dismiss() }
+        }
+        .onChange(of: selectedID != nil || isHovering, initial: true) { _, watching in watchOutsideClicks(watching) }
+        .onDisappear { watchOutsideClicks(false) }
         .onChange(of: runtime.requestedSession, initial: true) { _, destination in
             guard case let .notch(id) = destination, store.session(id) != nil else { return }
             animate { selectedID = id }
@@ -140,6 +144,7 @@ struct NotchRootView: View {
         }
         .onChange(of: runtime.notchToggleRequest) {
             animate {
+                finishedID = nil
                 if selectedID != nil || isHovering {
                     selectedID = nil
                     isHovering = false
@@ -158,13 +163,14 @@ struct NotchRootView: View {
             }
         case let .prompt(id):
             if let session = store.session(id) {
-                if session.pendingReply != nil {
+                if let reply = session.pendingReply, runtime.canAnswer(session) {
                     PromptView(
                         runtime: runtime, session: session,
-                        position: (store.attentionSessions.firstIndex { $0.id == id } ?? 0) + 1,
-                        count: store.attentionSessions.count,
+                        position: (prompts.firstIndex { $0.id == id } ?? 0) + 1,
+                        count: prompts.count,
                         onPage: page, onOpen: { animate { selectedID = id } }
                     )
+                    .id(reply.id)
                     .onIdealHeight { measuredHeight = $0 + 8 }
                 } else {
                     Button { animate { selectedID = id } } label: {
@@ -226,7 +232,7 @@ struct NotchRootView: View {
     private func hoverIntent() async {
         guard selectedID == nil, pointerInside != isHovering else { return }
         try? await Task.sleep(for: .milliseconds(pointerInside ? 150 : 110))
-        if !Task.isCancelled { animate { isHovering = pointerInside } }
+        if !Task.isCancelled, selectedID == nil { animate { isHovering = pointerInside } }
     }
 
     private func animate(_ change: () -> Void) {
@@ -239,6 +245,7 @@ struct NotchRootView: View {
 
     /// Briefly announces the newest top-level session that just ended.
     private func announceFinished(_ ended: Set<String>) {
+        guard !isHovering, selectedID == nil, store.attentionSessions.isEmpty else { return }
         let finished = ended.compactMap(store.session)
             .filter { !$0.isSubagent && !$0.isInternalHelper && $0.state.isTerminal }
             .max { $0.updatedAt < $1.updatedAt }
@@ -247,24 +254,32 @@ struct NotchRootView: View {
 
     /// Steps through waiting sessions, wrapping at either end.
     private func page(_ offset: Int) {
-        let waiting = store.attentionSessions
-        guard waiting.count > 1, let current = focusedAttention,
+        let waiting = prompts
+        guard waiting.count > 1, let current = focusedPrompt,
               let index = waiting.firstIndex(where: { $0.id == current.id }) else { return }
         animate { pagedID = waiting[(index + offset + waiting.count) % waiting.count].id }
     }
 
-    /// A pinned detail closes on any click outside the app.
-    private func watchOutsideClicks(_ watching: Bool) {
-        if let clickMonitor { NSEvent.removeMonitor(clickMonitor) }
-        clickMonitor = nil
-        guard watching else { return }
-        clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { _ in
-            MainActor.assumeIsolated {
-                animate {
-                    selectedID = nil
-                    isHovering = false
-                }
-            }
+    private func dismiss() {
+        animate {
+            selectedID = nil
+            isHovering = false
         }
+    }
+
+    /// Global monitors miss clicks in our own Settings and Activity Center windows.
+    private func watchOutsideClicks(_ watching: Bool) {
+        clickMonitors.forEach(NSEvent.removeMonitor)
+        clickMonitors.removeAll()
+        guard watching else { return }
+        let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        let global = NSEvent.addGlobalMonitorForEvents(matching: clicks) { _ in
+            MainActor.assumeIsolated { dismiss() }
+        }
+        let local = NSEvent.addLocalMonitorForEvents(matching: clicks) { event in
+            if !(event.window is NotchPanel) { MainActor.assumeIsolated { dismiss() } }
+            return event
+        }
+        clickMonitors = [global, local].compactMap { $0 }
     }
 }

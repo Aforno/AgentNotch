@@ -33,3 +33,11 @@ past their cap.
 UI and layout changes require `./script/build_and_run.sh --verify` plus visual
 inspection of the packaged app at native scale. Include screenshots in PRs that
 change layout.
+
+Run `./script/simulate_notch.sh permission` with answering enabled. A single
+short command should show both buttons in full without scrolling. Open details
+and check that the command stays visible above those same actions.
+
+| Clipped controls | Expected fit |
+| --- | --- |
+| ![Lower half of the buttons cut off](screenshots/permission-clipped.png) | ![Both buttons fully visible](screenshots/permission.png) |

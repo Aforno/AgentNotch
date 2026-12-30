@@ -3,6 +3,7 @@ import SwiftUI
 /// Browsable history: filters and a session list on the left, the selected session on the right.
 struct ActivityCenterView: View {
     let runtime: AppRuntime
+    let searchOnOpen: Bool
 
     @AppStorage(AppPreferences.Key.activityProviderFilter) private var providerFilter = ""
     @AppStorage(AppPreferences.Key.activityStatusFilter) private var statusFilter = StatusFilter.all
@@ -12,6 +13,7 @@ struct ActivityCenterView: View {
     @State private var search = ""
     @State private var selection: String?
     @State private var expanded = Set<String>()
+    @State private var collapsedMatches = Set<String>()
     @State private var confirmsClear = false
     @FocusState private var searchFocused: Bool
     /// Arrow keys, Return, and Delete act on the list only while it holds focus.
@@ -24,31 +26,22 @@ struct ActivityCenterView: View {
                       project: projectFilter.nonEmpty, date: dateFilter)
     }
 
-    private var sections: [ProjectSection] { query.sections(store.userGroups) }
-
-    /// Sidebar rows in display order, as (session, indented).
-    private var rows: [(session: AgentSession, indented: Bool)] {
-        guard grouped else {
-            return sections.flatMap(\.groups).flatMap { group in group.members.filter { query.matches($0, in: group) } }
-                .sorted { $0.updatedAt > $1.updatedAt }.map { ($0, false) }
-        }
-        return sections.flatMap(\.groups).flatMap { group in
-            [(group.root, false)] + (isExpanded(group) ? group.members.dropFirst().map { ($0, true) } : [])
-        }
+    private var rows: ActivityRows {
+        ActivityRows(store.userGroups, query: query, grouped: grouped, expanded: expanded, collapsedMatches: collapsedMatches)
     }
 
-    private var selectedSession: AgentSession? { rows.first { $0.session.id == selection }?.session }
-
     var body: some View {
+        let list = rows
         VStack(spacing: 0) {
             header
             Hairline()
             HStack(spacing: 0) {
-                sidebar.frame(minWidth: 280, idealWidth: 320, maxWidth: 420)
+                sidebar(list).frame(minWidth: 280, idealWidth: 320, maxWidth: 420)
                 Rectangle().fill(Palette.hairline).frame(width: 0.6)
                 Group {
-                    if let session = selectedSession {
+                    if let session = list.sessions.first(where: { $0.id == selection }) {
                         ActivityDetailView(runtime: runtime, session: session) { reveal($0) }
+                            .id(session.id)
                     } else {
                         Text("Select a session").font(Fonts.title).foregroundStyle(Palette.secondaryText)
                     }
@@ -64,29 +57,21 @@ struct ActivityCenterView: View {
             Text("Active and waiting sessions are kept.")
         }
         .onAppear {
-            searchFocused = runtime.searchRequest > 0
+            searchFocused = searchOnOpen
             revealRequested()
         }
-        .onChange(of: rows.map(\.session.id), initial: true) {
-            if selectedSession == nil { selection = rows.first?.session.id }
+        .onChange(of: projects.map(\.key), initial: true) { _, keys in
+            if !projectFilter.isEmpty, !keys.contains(projectFilter) { projectFilter = "" }
+        }
+        .onChange(of: query) {
+            collapsedMatches.removeAll()
+            selection = rows.preferredSelection(keeping: selection)
+        }
+        .onChange(of: list.sessions.map(\.id), initial: true) { _, ids in
+            if !ids.contains(where: { $0 == selection }) { selection = rows.preferredSelection(keeping: selection) }
         }
         .onChange(of: runtime.requestedSession) { revealRequested() }
         .onChange(of: runtime.searchRequest) { searchFocused = true }
-        .onMoveCommand { direction in
-            let ids = rows.map(\.session.id)
-            guard !ids.isEmpty, direction == .up || direction == .down else { return }
-            let index = selection.flatMap(ids.firstIndex) ?? -1
-            selection = ids[min(max(index + (direction == .down ? 1 : -1), 0), ids.count - 1)]
-        }
-        .onDeleteCommand {
-            guard let session = selectedSession, !session.isActive else { return }
-            store.update { $0.removeAll { $0.id == session.id } }
-        }
-        .onKeyPress(.return) {
-            guard !searchFocused, let session = selectedSession else { return .ignored }
-            OpenDestination.all(for: session).first?.open()
-            return .handled
-        }
     }
 
     private var header: some View {
@@ -130,7 +115,7 @@ struct ActivityCenterView: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private var sidebar: some View {
+    private func sidebar(_ list: ActivityRows) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 7) {
                 Image(systemName: "magnifyingglass").foregroundStyle(Palette.tertiaryText)
@@ -147,29 +132,48 @@ struct ActivityCenterView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {
                         if grouped {
-                            ForEach(sections) { section in
+                            ForEach(list.sections) { section in
                                 Label(section.title, systemImage: "folder")
                                     .font(Fonts.footnote)
                                     .foregroundStyle(Palette.tertiaryText)
                                     .padding(EdgeInsets(top: 8, leading: 10, bottom: 4, trailing: 10))
                                 ForEach(section.groups) { group in
-                                    row(group.root, group: group)
-                                    if isExpanded(group) { ForEach(group.members.dropFirst()) { row($0) } }
+                                    let open = list.expanded.contains(group.id)
+                                    row(group.root, isExpanded: group.members.count > 1 ? open : nil)
+                                    if open { ForEach(group.members.dropFirst()) { row($0) } }
                                 }
                             }
                         } else {
-                            ForEach(rows, id: \.session.id) { row($0.session) }
+                            ForEach(list.sessions) { row($0) }
                         }
                     }
                     .padding(8)
                 }
-                .onChange(of: selection) { proxy.scrollTo(selection, anchor: .center) }
+                .onChange(of: selection, initial: true) { _, id in
+                    if let id { proxy.scrollTo(id, anchor: .center) }
+                }
             }
             .focusable()
             .focused($listFocused)
             .focusEffectDisabled()
+            .onMoveCommand { direction in
+                guard listFocused, !list.sessions.isEmpty, direction == .up || direction == .down else { return }
+                let ids = list.sessions.map(\.id)
+                let index = selection.flatMap(ids.firstIndex) ?? -1
+                selection = ids[min(max(index + (direction == .down ? 1 : -1), 0), ids.count - 1)]
+            }
+            .onDeleteCommand {
+                guard listFocused, let session = list.sessions.first(where: { $0.id == selection }), !session.isActive else { return }
+                store.update { $0.removeAll { $0.id == session.id } }
+            }
+            .onKeyPress(.return) {
+                guard listFocused, let session = list.sessions.first(where: { $0.id == selection }),
+                      let destination = OpenDestination.all(for: session).first else { return .ignored }
+                destination.open()
+                return .handled
+            }
             .overlay {
-                if rows.isEmpty { Text("No matching sessions").font(Fonts.caption).foregroundStyle(Palette.secondaryText) }
+                if list.sessions.isEmpty { Text("No matching sessions").font(Fonts.caption).foregroundStyle(Palette.secondaryText) }
             }
         }
     }
@@ -215,14 +219,17 @@ struct ActivityCenterView: View {
         .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
     }
 
-    private func row(_ session: AgentSession, group: SessionGroup? = nil) -> some View {
+    private func row(_ session: AgentSession, isExpanded: Bool? = nil) -> some View {
         HStack(spacing: 2) {
-            if let group, group.members.count > 1 {
-                Button { expanded.formSymmetricDifference([group.id]) } label: {
-                    Image(systemName: isExpanded(group) ? "chevron.down" : "chevron.right").font(Fonts.glyph)
+            if let isExpanded {
+                Button {
+                    if query.isFiltered { collapsedMatches.formSymmetricDifference([session.id]) }
+                    else { expanded.formSymmetricDifference([session.id]) }
+                } label: {
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right").font(Fonts.glyph)
                 }
                 .buttonStyle(NotchButtonStyle(kind: .glyph(size: 20)))
-                .accessibilityLabel(isExpanded(group) ? "Collapse agent group" : "Expand agent group")
+                .accessibilityLabel(isExpanded ? "Collapse agent group" : "Expand agent group")
             } else if grouped {
                 Spacer().frame(width: session.isSubagent ? 42 : 20)
             }
@@ -248,10 +255,6 @@ struct ActivityCenterView: View {
                 }
         }
         .id(session.id)
-    }
-
-    private func isExpanded(_ group: SessionGroup) -> Bool {
-        expanded.contains(group.id) || !search.isEmpty
     }
 
     private func clearFilters() {

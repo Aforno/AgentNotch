@@ -6,7 +6,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let runtime = AppRuntime()
     private var panel: NotchPanelController?
     private var windows: [String: NotchAppWindowController] = [:]
-    private var shortcut: GlobalShortcut?
     private static let activateNotification = Notification.Name("com.afonsoferreira.AgentNotch.activate")
 
     func applicationDidFinishLaunching(_: Notification) {
@@ -34,15 +33,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let panel = NotchPanelController(runtime: runtime)
         self.panel = panel
         runtime.panel = panel
-        let shortcut = GlobalShortcut { [weak self] slot in
+        runtime.shortcuts = GlobalShortcut { [weak self] slot in
             switch slot {
             case .activityCenter: self?.runtime.openActivityCenter()
             case .notchToggle: self?.runtime.toggleNotch()
             }
         }
-        self.shortcut = shortcut
-        runtime.shortcutChanged = { shortcut.register($0, for: .activityCenter) }
-        runtime.notchShortcutChanged = { shortcut.register($0, for: .notchToggle) }
+        runtime.setShortcut(.current(for: AppPreferences.Key.globalActivityShortcut), for: .activityCenter)
+        runtime.setShortcut(.current(for: AppPreferences.Key.globalNotchShortcut), for: .notchToggle)
         panel.show()
         runtime.start()
         if !UserDefaults.standard.bool(forKey: AppPreferences.Key.hasCompletedOnboarding) {
@@ -68,7 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Frame names keep the window sizes saved by earlier releases.
         let window = windows[key] ?? NotchAppWindowController(title: title, frameName: "AgentNotch\(key)", size: size) {
             switch route {
-            case .activityCenter: ActivityCenterView(runtime: self.runtime)
+            case let .activityCenter(search): ActivityCenterView(runtime: self.runtime, searchOnOpen: search)
             case .settings: SettingsView(runtime: self.runtime)
             case .onboarding: OnboardingView(runtime: self.runtime) { self.windows["Onboarding"]?.close() }
             }

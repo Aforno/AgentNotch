@@ -92,21 +92,10 @@ struct HookInstallerTests {
         #expect(installer.detectedProviders() == [.claudeCode, .cursor])
     }
 
-    @Test func relaySelfTestVerifiesExecutableAndPassiveOutput() throws {
+    @Test func relaySelfTestReportsMissingExecutable() {
         let missing = home.appendingPathComponent("missing-relay")
-        if case .failed = Integrations.runRelayTest(relay: missing, provider: .codex) {
-            // Expected failure when relay is absent.
-        } else {
+        if case .passed = Integrations.runRelayTest(relay: missing, provider: .codex) {
             Issue.record("Expected failure for missing relay")
-        }
-
-        let relay = home.appendingPathComponent("ok-relay")
-        try Data("#!/bin/sh\ncat >/dev/null\nprintf '{}\\n'\n".utf8).write(to: relay)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: relay.path)
-        if case .passed = Integrations.runRelayTest(relay: relay, provider: .codex) {
-            // Expected success when relay returns the provider's passive response.
-        } else {
-            Issue.record("Expected relay self-test to pass")
         }
     }
 
