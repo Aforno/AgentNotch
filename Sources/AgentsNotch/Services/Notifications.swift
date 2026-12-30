@@ -25,9 +25,10 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let addNotificationRequest: (UNNotificationRequest) -> Void
     @ObservationIgnored private let removeDeliveredNotifications: ([String]) -> Void
-    /// Session IDs with a notification delivered during this process lifetime,
-    /// avoiding redundant XPC `removeDeliveredNotifications` calls on every tool event.
-    @ObservationIgnored private(set) var deliveredSessionIDs: Set<String> = []
+    /// One delivery token per session. A late action must not retire a newer banner.
+    @ObservationIgnored private var delivered: [String: String] = [:]
+    @ObservationIgnored private var clearsDuringLaunch: Set<String>? = []
+    typealias DeliveredHandler = @MainActor @Sendable ([String: String]) -> Void
 
     override convenience init() {
         let center: UNUserNotificationCenter? = Bundle.main.bundleURL.pathExtension == "app" ? .current() : nil
@@ -35,7 +36,20 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
             center: center,
             defaults: .standard,
             addRequest: { center?.add($0) },
-            removeDelivered: { center?.removeDeliveredNotifications(withIdentifiers: $0) }
+            removeDelivered: { center?.removeDeliveredNotifications(withIdentifiers: $0) },
+            loadDelivered: { completion in
+                guard let center else { return completion([:]) }
+                center.getDeliveredNotifications { @Sendable notifications in
+                    var snapshot: [String: String] = [:]
+                    for notification in notifications {
+                        let request = notification.request
+                        let info = request.content.userInfo
+                        guard info["sessionID"] as? String == request.identifier else { continue }
+                        snapshot[request.identifier] = info["deliveryID"] as? String ?? info["replyID"] as? String ?? ""
+                    }
+                    Task { @MainActor [snapshot] in completion(snapshot) }
+                }
+            }
         )
     }
 
@@ -43,7 +57,8 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         center: UNUserNotificationCenter? = nil,
         defaults: UserDefaults = .standard,
         addRequest: @escaping (UNNotificationRequest) -> Void,
-        removeDelivered: @escaping ([String]) -> Void
+        removeDelivered: @escaping ([String]) -> Void,
+        loadDelivered: (@escaping DeliveredHandler) -> Void = { $0([:]) }
     ) {
         self.center = center
         self.defaults = defaults
@@ -53,6 +68,18 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         center?.delegate = self
         registerCategories()
         refreshAuthorization()
+        loadDelivered { [weak self] in self?.restoreDelivered($0) }
+    }
+
+    /// Merge the notification center's launch snapshot with any hooks already received.
+    private func restoreDelivered(_ snapshot: [String: String]) {
+        var stale: [String] = []
+        for (id, token) in snapshot where delivered[id] == nil {
+            if clearsDuringLaunch?.contains(id) == true { stale.append(id) }
+            else { delivered[id] = token }
+        }
+        clearsDuringLaunch = nil
+        if !stale.isEmpty { removeDeliveredNotifications(stale) }
     }
 
     private func registerCategories() {
@@ -92,7 +119,10 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
     }
 
     func clear(_ sessionID: String) {
-        guard deliveredSessionIDs.remove(sessionID) != nil else { return }
+        guard delivered.removeValue(forKey: sessionID) != nil else {
+            clearsDuringLaunch?.insert(sessionID)
+            return
+        }
         removeDeliveredNotifications([sessionID])
     }
 
@@ -125,18 +155,20 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         content.subtitle = isPrivate ? session.provider.displayName : session.projectName ?? session.displayTitle
         content.body = isPrivate ? session.state.displayName : session.pendingReply?.title ?? session.activity
         content.categoryIdentifier = Category.attention
-        content.userInfo = ["sessionID": session.id]
+        let token = permissionID?.uuidString ?? UUID().uuidString
+        content.userInfo = ["sessionID": session.id, "deliveryID": token]
         if !isPrivate, let permissionID {
             content.categoryIdentifier = Category.permission
             content.userInfo["replyID"] = permissionID.uuidString
         }
         if defaults.bool(forKey: AppPreferences.Key.attentionNotificationSoundEnabled) { content.sound = .default }
-        deliveredSessionIDs.insert(session.id)
+        delivered[session.id] = token
         addNotificationRequest(UNNotificationRequest(identifier: session.id, content: content, trigger: nil))
     }
 
-    func handleResponse(sessionID: String, replyID: UUID?, action: String) {
-        deliveredSessionIDs.remove(sessionID)
+    func handleResponse(sessionID: String, replyID: UUID?, action: String, deliveryID: String? = nil) {
+        if let token = deliveryID ?? replyID?.uuidString, let latest = delivered[sessionID], latest != token { return }
+        delivered[sessionID] = nil
         switch action {
         case Action.allow, Action.deny:
             guard let replyID else { return }
@@ -158,9 +190,10 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         let info = response.notification.request.content.userInfo
         guard let id = info["sessionID"] as? String else { return }
         let replyID = (info["replyID"] as? String).flatMap(UUID.init(uuidString:))
+        let token = info["deliveryID"] as? String ?? replyID?.uuidString ?? ""
         let action = response.actionIdentifier
         await MainActor.run {
-            handleResponse(sessionID: id, replyID: replyID, action: action)
+            handleResponse(sessionID: id, replyID: replyID, action: action, deliveryID: token)
         }
     }
 }

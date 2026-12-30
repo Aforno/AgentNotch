@@ -9,6 +9,11 @@ struct HookIntake: Sendable {
     var events: [AgentEvent]
     /// Set when the hook should stay connected until the user answers.
     var prompt: PendingReply?
+
+    mutating func makePassive() {
+        prompt = nil
+        if !events.isEmpty { events[0].pendingReply = nil }
+    }
 }
 
 /// Turns raw provider hook JSON into events. Provider quirks live inline as

@@ -84,45 +84,31 @@ struct ActivitySearchNeedle {
 /// Lazy per-session pre-folded search text cache owned by `ActivityCenterCache`.
 /// Incurs zero work when Activity Center is closed or when no search query is active.
 struct ActivitySearchIndex {
+    /// Arrays share storage with unchanged sessions. Comparing the complete values
+    /// also catches delayed events that replace an older row in a full timeline.
     private struct Stamp: Equatable {
-        let updatedAt: Date
-        let eventCount: Int
-        let latestEventID: UUID?
-        let latestEventActivity: String?
         let task: String
         let activity: String
         let projectName: String?
         let cwd: String?
         let provider: AgentProvider
         let agentRole: String?
-        let recentFilesCount: Int
-        let latestRecentFile: String?
-        let planUpdatedAt: Date?
-        let planTitle: String?
-        let planStepCount: Int
-        let workflowCount: Int
-        let latestWorkflowUpdatedAt: Date?
-        let latestWorkflowTitle: String?
+        let recentFiles: [String]
+        let events: [AgentEvent]
+        let plan: AgentPlan?
+        let workflows: [AgentWorkflow]
 
         init(_ session: AgentSession) {
-            updatedAt = session.updatedAt
-            eventCount = session.events.count
-            latestEventID = session.events.first?.id
-            latestEventActivity = session.events.first?.activity
             task = session.task
             activity = session.activity
             projectName = session.projectName
             cwd = session.cwd
             provider = session.provider
             agentRole = session.agentRole
-            recentFilesCount = session.recentFiles.count
-            latestRecentFile = session.recentFiles.first
-            planUpdatedAt = session.plan?.updatedAt
-            planTitle = session.plan?.title
-            planStepCount = session.plan?.steps.count ?? 0
-            workflowCount = session.workflows.count
-            latestWorkflowUpdatedAt = session.workflows.first?.updatedAt
-            latestWorkflowTitle = session.workflows.first?.title
+            recentFiles = session.recentFiles
+            events = session.events
+            plan = session.plan
+            workflows = session.workflows
         }
     }
 
@@ -155,7 +141,7 @@ struct ActivitySearchIndex {
                 let stamp = Stamp(session)
                 if let existing = entries[session.id], existing.stamp == stamp { continue }
                 indexBuilds += 1
-                entries[session.id] = Entry(stamp: stamp, foldedUTF8: Self.buildFoldedUTF8(for: session))
+                entries[session.id] = Entry(stamp: stamp, foldedUTF8: Self.buildFoldedUTF8(for: stamp))
             }
         }
         if entries.count > liveIDs.count {
@@ -171,7 +157,7 @@ struct ActivitySearchIndex {
         return ActivityQuery.matchesSearch(session, needle: needle)
     }
 
-    static func buildFoldedUTF8(for session: AgentSession) -> ContiguousArray<UInt8> {
+    private static func buildFoldedUTF8(for session: Stamp) -> ContiguousArray<UInt8> {
         var buffer = ContiguousArray<UInt8>()
         buffer.reserveCapacity(256)
         appendFolded(session.task, to: &buffer)

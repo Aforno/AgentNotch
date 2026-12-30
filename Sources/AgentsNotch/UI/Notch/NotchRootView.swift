@@ -218,7 +218,7 @@ struct NotchRootView: View {
         .onChange(of: state.selectedSession?.id) {
             if selectedID != nil, state.selectedSession == nil { dismiss() }
         }
-        .onChange(of: selectedID != nil || isHovering, initial: true) { _, watching in watchOutsideClicks(watching) }
+        .onChange(of: !runtime.surfaceHidden && (selectedID != nil || isHovering), initial: true) { _, watching in watchOutsideClicks(watching) }
         .onDisappear { watchOutsideClicks(false) }
         .onChange(of: runtime.requestedSession, initial: true) { _, destination in
             guard case let .notch(id) = destination, store.session(id) != nil else { return }

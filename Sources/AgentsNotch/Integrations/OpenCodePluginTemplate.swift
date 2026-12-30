@@ -41,127 +41,126 @@ enum OpenCodePluginTemplate {
         }
 
         const encodeFrame = (payload, answer) => {
-          const payloadBytes = textEncoder.encode(JSON.stringify(payload))
-          if (payloadBytes.byteLength > maxPayloadBytes) return null
-          const headerBytes = textEncoder.encode(JSON.stringify({
-            provider: "opencode",
-            answer,
-            parentPID: process.pid,
-            environment: capturedEnvironment(),
-          }))
-          const frame = new Uint8Array(9 + headerBytes.byteLength + payloadBytes.byteLength)
-          const view = new DataView(frame.buffer)
-          frame[0] = \(HookSocket.v2Magic)
-          view.setUint32(1, headerBytes.byteLength, false)
-          view.setUint32(5, payloadBytes.byteLength, false)
-          frame.set(headerBytes, 9)
-          frame.set(payloadBytes, 9 + headerBytes.byteLength)
-          return frame
+          try {
+            const payloadBytes = textEncoder.encode(JSON.stringify(payload))
+            if (payloadBytes.byteLength > maxPayloadBytes) return null
+            const headerBytes = textEncoder.encode(JSON.stringify({
+              provider: "opencode",
+              answer,
+              parentPID: process.pid,
+              environment: capturedEnvironment(),
+            }))
+            if (headerBytes.byteLength > \(HookSocket.maximumHeaderBytes)) return null
+            const frame = new Uint8Array(9 + headerBytes.byteLength + payloadBytes.byteLength)
+            const view = new DataView(frame.buffer)
+            frame[0] = \(HookSocket.v2Magic)
+            view.setUint32(1, headerBytes.byteLength, false)
+            view.setUint32(5, payloadBytes.byteLength, false)
+            frame.set(headerBytes, 9)
+            frame.set(payloadBytes, 9 + headerBytes.byteLength)
+            return frame
+          } catch {
+            // Non-JSON tool metadata must not interrupt OpenCode or change a permission decision.
+            return null
+          }
         }
 
-        const emit = (payload) => {
-          if (!payload?.session_id) return
-          const frame = encodeFrame(payload, false)
-          if (!frame) return
-          let offset = 0
-          let closed = false
-          let timer = null
-          const closeOnce = (socket) => {
-            if (closed) return
-            closed = true
-            if (timer) { clearTimeout(timer); timer = null }
-            try { socket?.end() } catch { /* already closed */ }
+        // Send each session's frames in order. Never wait for a user's decision before sending
+        // the next hook: that hook may be a Stop that releases the outstanding permission.
+        const writes = new Map()
+        const send = async (payload, answer) => {
+          const session = payload?.session_id
+          if (!session) return null
+          // A queued submit must not appear newer than a later provider-stamped permission.
+          payload.timestamp ??= Date.now()
+          const frame = encodeFrame(payload, answer)
+          if (!frame) return null
+          const previous = writes.get(session)
+          let written
+          const pending = new Promise((resolve) => { written = resolve })
+          writes.set(session, pending)
+          const release = () => {
+            if (writes.get(session) === pending) writes.delete(session)
+            written()
           }
-          const flush = (socket) => {
-            while (offset < frame.byteLength) {
-              const written = socket.write(frame.subarray(offset))
-              if (written <= 0) return false
-              offset += written
+          if (previous) await previous
+
+          return new Promise((resolve) => {
+            let offset = 0
+            let settled = false
+            let totalBytes = 0
+            let activeSocket = null
+            const chunks = []
+            const finish = (value) => {
+              if (settled) return
+              settled = true
+              clearTimeout(timer)
+              release()
+              try { activeSocket?.end() } catch { /* already closed */ }
+              resolve(value)
             }
-            return true
-          }
-          try {
-            Bun.connect({
-              unix: socketPath,
-              socket: {
-                open(socket) {
+            let timer = setTimeout(() => finish(null), 3000)
+            const flush = (socket) => {
+              if (settled || offset === frame.byteLength) return
+              try {
+                while (offset < frame.byteLength) {
+                  const n = socket.write(frame.subarray(offset))
+                  if (n < 0) { finish(null); return }
+                  if (n === 0) return
+                  offset += n
+                }
+                release()
+                if (answer) {
+                  clearTimeout(timer)
+                  timer = setTimeout(() => finish(null), answerTimeoutMs)
+                } else {
                   socket.unref()
-                  timer = setTimeout(() => closeOnce(socket), 3000)
-                  if (typeof timer.unref === "function") timer.unref()
-                  flush(socket)
+                  timer.unref?.()
+                }
+              } catch {
+                finish(null)
+              }
+            }
+            try {
+              Bun.connect({
+                unix: socketPath,
+                socket: {
+                  open(socket) {
+                    if (settled) { socket.end(); return }
+                    activeSocket = socket
+                    flush(socket)
+                  },
+                  drain: flush,
+                  data(_socket, chunk) {
+                    if (!answer) { finish(null); return }
+                    totalBytes += chunk.byteLength
+                    if (totalBytes > maxPayloadBytes) { finish(null); return }
+                    chunks.push(new Uint8Array(chunk))
+                  },
+                  close() {
+                    if (settled || !answer) { finish(null); return }
+                    try {
+                      const merged = new Uint8Array(totalBytes)
+                      let pos = 0
+                      for (const part of chunks) { merged.set(part, pos); pos += part.byteLength }
+                      const parsed = JSON.parse(textDecoder.decode(merged))
+                      const behavior = parsed?.hookSpecificOutput?.decision?.behavior
+                      finish(behavior === "allow" || behavior === "deny" ? behavior : null)
+                    } catch {
+                      finish(null)
+                    }
+                  },
+                  error() { finish(null) },
+                  connectError() { finish(null) },
                 },
-                drain(socket) { flush(socket) },
-                data(socket) { closeOnce(socket) },
-                close() { closed = true; if (timer) { clearTimeout(timer); timer = null } },
-                error(socket) { closeOnce(socket) },
-                connectError() { closed = true; if (timer) { clearTimeout(timer); timer = null } },
-              },
-            }).then((socket) => { socket?.unref?.() }).catch(() => {})
-          } catch {
-            // Monitoring is passive and must never interrupt OpenCode.
-          }
+              }).catch(() => finish(null))
+            } catch {
+              finish(null)
+            }
+          })
         }
 
-        const ask = (payload) => new Promise((resolve) => {
-          if (!payload?.session_id) { resolve(null); return }
-          const frame = encodeFrame(payload, true)
-          if (!frame) { resolve(null); return }
-          let offset = 0
-          let settled = false
-          let totalBytes = 0
-          let activeSocket = null
-          const chunks = []
-          const finish = (value) => {
-            if (settled) return
-            settled = true
-            clearTimeout(timer)
-            try { activeSocket?.end() } catch { /* already closed */ }
-            resolve(value)
-          }
-          const flush = (socket) => {
-            while (offset < frame.byteLength) {
-              const written = socket.write(frame.subarray(offset))
-              if (written <= 0) return false
-              offset += written
-            }
-            return true
-          }
-          const timer = setTimeout(() => finish(null), answerTimeoutMs)
-          try {
-            Bun.connect({
-              unix: socketPath,
-              socket: {
-                open(socket) {
-                  activeSocket = socket
-                  flush(socket)
-                },
-                drain(socket) { flush(socket) },
-                data(_socket, chunk) {
-                  const bytes = new Uint8Array(chunk)
-                  totalBytes += bytes.byteLength
-                  if (totalBytes > maxPayloadBytes) { finish(null); return }
-                  chunks.push(bytes)
-                },
-                close() {
-                  try {
-                    const merged = new Uint8Array(totalBytes)
-                    let pos = 0
-                    for (const part of chunks) { merged.set(part, pos); pos += part.byteLength }
-                    const parsed = JSON.parse(textDecoder.decode(merged))
-                    const behavior = parsed?.hookSpecificOutput?.decision?.behavior
-                    finish(behavior === "allow" || behavior === "deny" ? behavior : null)
-                  } catch {
-                    finish(null)
-                  }
-                },
-                error() { finish(null) },
-                connectError() { finish(null) },
-              },
-            }).catch(() => finish(null))
-          } catch {
-            finish(null)
-          }
-        })
+        const emit = (payload) => { void send(payload, false) }
 
         const textFromParts = (parts) => (parts ?? [])
           .filter((part) => part?.type === "text" && typeof part.text === "string")
@@ -259,7 +258,7 @@ enum OpenCodePluginTemplate {
               timestamp: input.time?.created,
             }
             if (answering && output) {
-              const decision = await ask(payload)
+              const decision = await send(payload, true)
               if (decision) output.status = decision
               return
             }

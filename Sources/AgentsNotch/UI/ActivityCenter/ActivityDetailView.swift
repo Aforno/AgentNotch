@@ -2,13 +2,18 @@ import AppKit
 import SwiftUI
 
 /// Everything known about one session: prompt, plan, workflows, relatives, files, and its event timeline.
-struct ActivityDetailView: View {
+struct ActivityDetailView: View, Equatable {
     let runtime: AppRuntime
     let session: AgentSession
     let onSelect: (String) -> Void
     @AppStorage(AppPreferences.Key.privacyModeEnabled) private var isPrivate = false
 
     private var store: SessionStore { runtime.store }
+
+    /// The reveal action writes through the same window's bindings across filter changes.
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.runtime === rhs.runtime && lhs.session == rhs.session
+    }
 
     private var relatives: [(label: String, session: AgentSession)] {
         let parent = store.parent(of: session).map { ("Parent", $0) }

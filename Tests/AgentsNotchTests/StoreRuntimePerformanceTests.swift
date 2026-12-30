@@ -94,7 +94,7 @@ struct StoreRuntimePerformanceTests {
         let migrated = try history.load()
         #expect(migrated.notice == nil && Set(migrated.sessions.map(\.id)) == ["codex:old", "claude-code:active"])
         #expect(fm.fileExists(atPath: sqliteURL.path) && !fm.fileExists(atPath: legacyURL.path))
-        #expect(fm.fileExists(atPath: dir.appendingPathComponent("sessions-v2.migrated.json").path))
+        #expect(try fm.contentsOfDirectory(atPath: dir.path).allSatisfy { !$0.hasPrefix("sessions-v2.") })
         #expect((try fm.attributesOfItem(atPath: sqliteURL.path)[.posixPermissions] as? Int) == 0o600)
 
         var db: OpaquePointer?
@@ -194,13 +194,13 @@ struct StoreRuntimePerformanceTests {
         #expect(store.session("done")?.state == .failed && store.session("dead")?.state == .completed)
         #expect(!store.hasUnknownSessions)
 
-        // Live sessions win during mergeRestored and persistence deltas track exact upserts & deletions.
+        // Persistence deltas track exact upserts and deletions.
         let fresh = SessionStore()
-        fresh.ingest(makeEvent("shared", .editing, at: 50, activity: "Live edit"))
-        fresh.mergeRestored([
+        fresh.restore([
             AgentSession(event: makeEvent("shared", .running, at: 10, activity: "Old saved")),
             AgentSession(event: makeEvent("archived", .completed, at: 5, activity: "Archived")),
         ])
+        fresh.ingest(makeEvent("shared", .editing, at: 50, activity: "Live edit"))
         #expect(fresh.session("shared")?.activity == "Live edit" && fresh.session("archived")?.state == .completed)
         let delta = fresh.consumePersistenceDelta()
         #expect(delta.upserts.map(\.id) == ["shared"] && delta.deletions.isEmpty)
@@ -300,25 +300,31 @@ struct StoreRuntimePerformanceTests {
 
         let runtime = AppRuntime(
             socketURL: socket, history: history, installer: HookInstaller(home: home, bundledRelay: nil),
-            saveDebounce: .milliseconds(80), reconnectGrace: 0.2
+            saveInterval: .milliseconds(80), reconnectGrace: 0.2
         )
         runtime.start()
         defer { runtime.stop() }
 
-        let liveRequest = HookRequest(provider: "claude-code", event: "PreToolUse", answer: false, parentPID: 0,
-                                      environment: [:], payload: Data(#"{"session_id":"live","tool_name":"Bash"}"#.utf8))
-        var delivered = false
-        for _ in 0..<40 {
-            if HookSocket.send(liveRequest, to: socket, timeout: 1) != nil { delivered = true; break }
-            try? await Task.sleep(for: .milliseconds(15))
+        // Queue before yielding to the loader. Observe states as they happen, even on a busy runner.
+        let (settled, signal) = AsyncStream<Void>.makeStream()
+        var observedUnknown = false
+        let changed = runtime.store.onChange
+        runtime.store.onChange = { [weak runtime] in
+            changed()
+            guard let store = runtime?.store else { return }
+            if store.session("claude-code:persisted")?.state == .unknown { observedUnknown = true }
+            if store.session("cursor:watched")?.state == .completed,
+               store.session("claude-code:persisted")?.state == .completed { signal.yield() }
         }
-        #expect(delivered)
+        let request = HookRequest(provider: "claude-code", event: "PreToolUse", answer: false, parentPID: 0,
+                                  environment: [:], payload: Data(#"{"session_id":"live","tool_name":"Bash"}"#.utf8))
+        runtime.receive(try #require(HookMapper.intake(request, home: home)))
+        runtime.notifications.onOpenSession("claude-code:persisted")
         await runtime.waitForHistoryLoad()
-        for _ in 0..<40 where runtime.store.session("claude-code:live")?.state != .executingTool {
-            try? await Task.sleep(for: .milliseconds(15))
-        }
+        #expect(runtime.requestedSession == .activityCenter("claude-code:persisted"))
         #expect(runtime.store.session("claude-code:live")?.state == .executingTool)
-        #expect(runtime.store.session("claude-code:persisted")?.state == .unknown)
+        #expect(runtime.store.session("claude-code:live")?.events.count == 2)
+        #expect(observedUnknown)
 
         // Live Cursor process exit settles automatically via DispatchSourceProcess (zero 3s polling).
         let child = Process()
@@ -334,15 +340,7 @@ struct StoreRuntimePerformanceTests {
         child.terminate()
         child.waitUntilExit()
 
-        for _ in 0..<40 where runtime.store.session("cursor:watched")?.state != .completed {
-            try? await Task.sleep(for: .milliseconds(25))
-        }
-        #expect(runtime.store.session("cursor:watched")?.state == .completed)
-
-        for _ in 0..<30 where runtime.store.session("claude-code:persisted")?.state != .completed {
-            try? await Task.sleep(for: .milliseconds(25))
-        }
-        #expect(runtime.store.session("claude-code:persisted")?.state == .completed)
+        try await next(from: settled)
 
         runtime.stop()
         let onDisk = try history.load().sessions

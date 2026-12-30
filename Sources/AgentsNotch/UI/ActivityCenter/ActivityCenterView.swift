@@ -1,26 +1,5 @@
 import SwiftUI
 
-/// Stable reference box for the detail view's reveal callback so `ActivityDetailPane`
-/// can conform to `Equatable` and skip re-rendering on every search keystroke.
-@MainActor
-private final class DetailRevealBridge {
-    var reveal: (String) -> Void = { _ in }
-}
-
-private struct ActivityDetailPane: View, Equatable {
-    let runtime: AppRuntime
-    let session: AgentSession
-    let bridge: DetailRevealBridge
-
-    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.runtime === rhs.runtime && lhs.session == rhs.session && lhs.bridge === rhs.bridge
-    }
-
-    var body: some View {
-        ActivityDetailView(runtime: runtime, session: session) { bridge.reveal($0) }
-    }
-}
-
 /// Browsable history: filters and a session list on the left, the selected session on the right.
 struct ActivityCenterView: View {
     let runtime: AppRuntime
@@ -37,7 +16,6 @@ struct ActivityCenterView: View {
     @State private var collapsedMatches = Set<String>()
     @State private var confirmsClear = false
     @State private var cache = ActivityCenterCache()
-    @State private var detailBridge = DetailRevealBridge()
     @FocusState private var searchFocused: Bool
     /// Arrow keys, Return, and Delete act on the list only while it holds focus.
     @FocusState private var listFocused: Bool
@@ -49,20 +27,23 @@ struct ActivityCenterView: View {
                       project: projectFilter.nonEmpty, date: dateFilter)
     }
 
-    var body: some View {
-        let currentQuery = query
-        let snapshot = cache.snapshot(
+    /// Selection callbacks can run after a reveal expanded a group in the same update.
+    private var currentSnapshot: ActivitySnapshot {
+        cache.snapshot(
             for: store.userGroups,
             version: store.version,
-            query: currentQuery,
+            query: query,
             grouped: grouped,
             expanded: expanded,
             collapsedMatches: collapsedMatches
         )
-        let list = snapshot.rows
-        detailBridge.reveal = reveal
+    }
 
-        return VStack(spacing: 0) {
+    var body: some View {
+        let currentQuery = query
+        let snapshot = currentSnapshot
+
+        VStack(spacing: 0) {
             header(snapshot)
             Hairline()
             HStack(spacing: 0) {
@@ -70,7 +51,7 @@ struct ActivityCenterView: View {
                 Rectangle().fill(Palette.hairline).frame(width: 0.6)
                 Group {
                     if let session = selection.flatMap({ snapshot.sessionByID[$0] }) {
-                        ActivityDetailPane(runtime: runtime, session: session, bridge: detailBridge)
+                        ActivityDetailView(runtime: runtime, session: session, onSelect: reveal)
                             .equatable()
                             .id(session.id)
                     } else {
@@ -95,18 +76,13 @@ struct ActivityCenterView: View {
             if !projectFilter.isEmpty, !keys.contains(projectFilter) { projectFilter = "" }
         }
         .onChange(of: currentQuery) {
-            let hadCollapsed = !collapsedMatches.isEmpty
-            if hadCollapsed { collapsedMatches.removeAll() }
-            let updated = hadCollapsed
-                ? cache.snapshot(
-                    for: store.userGroups, version: store.version, query: currentQuery,
-                    grouped: grouped, expanded: expanded, collapsedMatches: []
-                )
-                : snapshot
-            selection = updated.rows.preferredSelection(keeping: selection)
+            if !collapsedMatches.isEmpty { collapsedMatches.removeAll() }
+            selection = currentSnapshot.rows.preferredSelection(keeping: selection)
         }
-        .onChange(of: snapshot.sessionIDs, initial: true) { _, ids in
-            if !ids.contains(where: { $0 == selection }) { selection = list.preferredSelection(keeping: selection) }
+        .onChange(of: snapshot.sessionIDs, initial: true) {
+            if selection.flatMap({ snapshot.sessionByID[$0] }) == nil {
+                selection = currentSnapshot.rows.preferredSelection(keeping: selection)
+            }
         }
         .onChange(of: runtime.requestedSession) { revealRequested() }
         .onChange(of: runtime.searchRequest) { searchFocused = true }

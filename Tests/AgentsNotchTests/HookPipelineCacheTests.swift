@@ -207,6 +207,13 @@ struct HookPipelineCacheTests {
         try handle2.close()
         _ = try send("PreToolUse", turn: "t2")
         #expect(try send("PermissionRequest", turn: "t2").prompt != nil)
+
+        // A turn_context with no reviewer is provisional, just like a missing context.
+        let update = try FileHandle(forWritingTo: transcript)
+        try update.seekToEnd()
+        try update.write(contentsOf: Data(autoReview.replacingOccurrences(of: "t1", with: "t2").utf8))
+        try update.close()
+        #expect(try send("PermissionRequest", turn: "t2").events.isEmpty)
     }
 
     @Test func grokCachesSubagentSummaryAndSelectsNewestValidWorkflow() throws {

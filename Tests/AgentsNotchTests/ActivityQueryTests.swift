@@ -43,6 +43,26 @@ struct ActivityQueryTests {
         #expect(results.sessions.map(\.id) == ["root"])
     }
 
+    @Test @MainActor func delayedEventInvalidatesSearchWithoutChangingTheLatestActivity() {
+        let store = SessionStore()
+        let cache = ActivityCenterCache()
+        func ingest(_ activity: String, at time: TimeInterval) {
+            store.ingest(AgentEvent(sessionId: "s", provider: .codex, state: .running, activity: activity,
+                                    timestamp: Date(timeIntervalSince1970: time)))
+        }
+        func matches(_ text: String) -> [String] {
+            cache.snapshot(for: store.userGroups, version: store.version, query: ActivityQuery(search: text),
+                           grouped: false, expanded: [], collapsedMatches: []).sessionIDs
+        }
+
+        ingest("Oldest", at: 0)
+        for index in 1..<AgentSession.eventLimit { ingest("Running", at: Double(index)) }
+        #expect(matches("Oldest") == ["s"])
+        ingest("Delayed", at: 1.5)
+        #expect(matches("Delayed") == ["s"])
+        #expect(matches("Oldest").isEmpty)
+    }
+
     @Test @MainActor func cachedSearchIndexBuildsLazilyUpdatesIncrementallyEvictsAndMatchesUnicodeParity() {
         var s1 = AgentSession(event: AgentEvent(
             sessionId: "s1", provider: .claudeCode, state: .running, activity: "Workflow · Build…",

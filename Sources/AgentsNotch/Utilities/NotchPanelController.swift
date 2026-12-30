@@ -189,11 +189,11 @@ final class NotchPanelController: NSWindowController {
         refresh()
     }
 
-    private func updatePointerMonitors() {
+    private func updatePointerMonitors(hasPhysicalNotch: Bool) {
         let shouldMonitor = Self.shouldMonitorPointer(
             notchEnabled: cachedNotchEnabled,
             showVirtualNotch: cachedShowVirtualNotch,
-            hasAnyPhysicalNotch: hasAnyPhysicalNotchProvider(),
+            hasAnyPhysicalNotch: hasPhysicalNotch,
             displayPreference: cachedDisplayPreference,
             screenCount: screenCountProvider()
         )
@@ -232,6 +232,7 @@ final class NotchPanelController: NSWindowController {
         if geometryChanged { display.geometry = updated }
 
         let enabled = isSurfaceEnabled
+        let hasPhysicalNotch = updated.hasPhysicalNotch || hasAnyPhysicalNotchProvider()
         runtime.surfaceHidden = !enabled
         if enabled {
             if hostingView == nil {
@@ -250,12 +251,13 @@ final class NotchPanelController: NSWindowController {
             window?.orderFrontRegardless()
         } else {
             window?.orderOut(nil)
-            if hostingView != nil {
+            // A temporary move off the notched display must keep pinned details and draft answers.
+            if !cachedNotchEnabled || !hasPhysicalNotch {
                 window?.contentView = nil
                 hostingView = nil
             }
         }
-        updatePointerMonitors()
+        updatePointerMonitors(hasPhysicalNotch: hasPhysicalNotch)
     }
 
     static func collectionBehavior(hideInFullscreen: Bool) -> NSWindow.CollectionBehavior {

@@ -97,20 +97,6 @@ struct HookPerformanceTests {
         #expect(libs == ["/usr/lib/libSystem.B.dylib"])
     }
 
-    private func next<T: Sendable>(from stream: AsyncStream<T>, timeout: Duration = .seconds(5)) async throws -> T {
-        try await withThrowingTaskGroup(of: T.self) { group in
-            group.addTask {
-                var iterator = stream.makeAsyncIterator()
-                guard let value = await iterator.next() else { throw CancellationError() }
-                return value
-            }
-            group.addTask { try await Task.sleep(for: timeout); throw CancellationError() }
-            guard let first = try await group.next() else { throw CancellationError() }
-            group.cancelAll()
-            return first
-        }
-    }
-
     @Test func cRelayForwardsV2EnvAnswersAndDrainsOversizedInput() async throws {
         let dir = tempDir("crelay"); let sock = dir.appendingPathComponent("agent.sock")
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -149,13 +135,13 @@ struct HookPerformanceTests {
         #expect(first.environment == ["TERM_PROGRAM": "ghost\"ty\\n\t"])
         #expect(first.payload == payload)
 
-        let answerTask = Task.detached { [relayBinary, sock] in
+        let answerTask = blockingClient { [relayBinary, sock] in
             try self.runProcess(
                 relayBinary.path, arguments: ["--provider", "claude-code", "--answer", "--socket", sock.path], stdin: payload
             )
         }
         let id = try await next(from: heldStream)
-        #expect(server.answer(id, with: Data("{\"decision\":\"allow\"}\n".utf8)))
+        #expect(server.submitAnswer(id, with: Data("{\"decision\":\"allow\"}\n".utf8)))
         let answerOut = try await answerTask.value
         #expect(answerOut.status == 0 && answerOut.stdout == Data("{\"decision\":\"allow\"}\n".utf8))
 
@@ -200,10 +186,10 @@ struct HookPerformanceTests {
         let req = HookRequest(
             provider: "claude-code", event: "PermissionRequest", answer: true, parentPID: 0, environment: [:], payload: Data()
         )
-        let client = Task.detached { HookSocket.send(req, to: sock, timeout: 5) }
+        let client = blockingClient { HookSocket.send(req, to: sock, timeout: 5) }
         _ = try await next(from: heldStream)
         server.stop()
-        #expect(await client.value == Data())
+        #expect(try await client.value == Data())
     }
 
     @Test func openCodePluginValidatesSyntaxAndSpeaksV2OverLiveSocket() async throws {
@@ -219,16 +205,13 @@ struct HookPerformanceTests {
         }
 
         guard let bun = findExecutable("bun") else { return }
-        let received = OSAllocatedUnfairLock(initialState: [HookRequest]())
-        let (emitStream, emitCont) = AsyncStream.makeStream(of: Bool.self)
-        let (heldStream, heldCont) = AsyncStream.makeStream(of: UUID.self)
+        let (events, published) = AsyncStream.makeStream(of: (HookRequest, UUID?).self)
         let server = HookServer(url: sock, handler: { req in
-            received.withLock { $0.append(req) }
             if req.answer {
                 let id = UUID()
-                return (.hold(id), { heldCont.yield(id) })
+                return (.hold(id), { published.yield((req, id)) })
             }
-            return (.reply(Data("{}\n".utf8)), { emitCont.yield(true) })
+            return (.reply(Data("{}\n".utf8)), { published.yield((req, nil)) })
         }, onHangUp: { _ in })
         try server.start(); defer { server.stop() }
 
@@ -236,23 +219,40 @@ struct HookPerformanceTests {
         let script = """
         import { AgentNotchPlugin } from \(pluginPathJSON);
         const hooks = await AgentNotchPlugin({ directory: "/repo" });
-        await hooks["tool.execute.before"]({ sessionID: "oc1", tool: "bash" }, { args: { command: "ls" } });
+        const cyclic = {};
+        cyclic.self = cyclic;
+        for (const metadata of [cyclic, { count: 1n }]) {
+          await hooks["tool.execute.before"]({ sessionID: "oc1", tool: "bash" }, { args: metadata });
+          const fallback = { status: "ask" };
+          await hooks["permission.ask"]({ sessionID: "oc1", type: "bash", metadata }, fallback);
+          if (fallback.status !== "ask") throw Error("Unexpected permission decision");
+        }
+        await hooks["tool.execute.before"]({ sessionID: "oc1", tool: "write" }, { args: { content: "x".repeat(262144) } });
         const out = { status: "ask" };
-        await hooks["permission.ask"]({ sessionID: "oc1", type: "bash", metadata: { command: "ls" } }, out);
+        const answer = hooks["permission.ask"]({ sessionID: "oc1", type: "bash", metadata: { command: "ls" }, time: { created: 12345 } }, out);
+        await hooks["tool.execute.after"]({ sessionID: "oc1", tool: "write" });
+        await answer;
         process.stdout.write(out.status);
         """
-        let bunTask = Task.detached { try self.runProcess(bun, arguments: ["-e", script]) }
-        #expect(try await next(from: emitStream))
-        let id = try await next(from: heldStream)
+        let bunTask = blockingClient { try self.runProcess(bun, arguments: ["-e", script]) }
+        // A held permission must neither overtake a large write nor block a later hook.
+        let first = try await next(from: events)
+        let second = try await next(from: events)
+        let third = try await next(from: events)
+        let requests = [first.0, second.0, third.0]
+        #expect(requests.allSatisfy { $0.provider == "opencode" && $0.parentPID > 0 })
+        #expect(HookPayload.decode(from: first.0.payload).payload?.timestamp != nil)
+        #expect(HookPayload.decode(from: second.0.payload).payload?.timestamp == Date(timeIntervalSince1970: 12345))
+        let names = requests.compactMap { HookPayload.decode(from: $0.payload).rawEvent }
+        #expect(names == ["PreToolUse", "PermissionRequest", "PostToolUse"])
+        let id = try #require(second.1)
         let allowJSON = Data(
             #"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}"#.utf8
         )
-        #expect(server.answer(id, with: allowJSON + Data("\n".utf8)))
+        #expect(server.submitAnswer(id, with: allowJSON + Data("\n".utf8)))
         let bunOut = try await bunTask.value
         #expect(bunOut.status == 0, "bun stderr: \(String(decoding: bunOut.stderr, as: UTF8.self))")
         #expect(String(decoding: bunOut.stdout, as: UTF8.self) == "allow")
-        let all = received.withLock { $0 }
-        #expect(all.count == 2 && all.allSatisfy { $0.provider == "opencode" && $0.parentPID > 0 })
     }
 
     @Test func hookServerHandlesHundredConnectionBurstWithoutDrops() async throws {

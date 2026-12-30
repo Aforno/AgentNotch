@@ -4,6 +4,8 @@
 
 #include <arpa/inet.h>
 #include <errno.h>
+#include <limits.h>
+#include <mach-o/dyld.h>
 #include <pwd.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -255,6 +257,24 @@ static bool build_header(Buffer *out, const char *provider, const char *event, b
     return out->len <= MAX_HEADER_BYTES;
 }
 
+// A provider may set a private HOME. Skip the account lookup only when HOME
+// matches the exact installation path used by HookInstaller.
+static const char *relay_home(void) {
+    const char *home = getenv("HOME");
+    if (home && home[0] == '/') {
+        char executable[PATH_MAX];
+        uint32_t size = sizeof(executable);
+        size_t length = strlen(home);
+        if (_NSGetExecutablePath(executable, &size) == 0 &&
+            strncmp(executable, home, length) == 0 &&
+            strcmp(executable + length, "/.agentnotch/bin/agentnotch-hook") == 0) {
+            return home;
+        }
+    }
+    struct passwd *pw = getpwuid(geteuid());
+    return pw ? pw->pw_dir : NULL;
+}
+
 static bool resolve_socket_path(const char *override_path, char *out, size_t out_size) {
     if (override_path) {
         size_t len = strlen(override_path);
@@ -262,11 +282,7 @@ static bool resolve_socket_path(const char *override_path, char *out, size_t out
         memcpy(out, override_path, len + 1);
         return true;
     }
-    const char *home = getenv("HOME");
-    if (!home || home[0] == '\0') {
-        struct passwd *pw = getpwuid(getuid());
-        if (pw && pw->pw_dir) home = pw->pw_dir;
-    }
+    const char *home = relay_home();
     if (!home || home[0] == '\0') return false;
     int written = snprintf(out, out_size, "%s/.agentnotch/agent.sock", home);
     return written > 0 && (size_t)written < out_size;

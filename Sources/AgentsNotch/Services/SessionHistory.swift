@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import SQLite3
 
@@ -27,6 +28,7 @@ struct SessionHistory: Sendable {
 
     let url: URL
     let legacyURL: URL?
+    private var importingURL: URL? { legacyURL?.appendingPathExtension("importing") }
 
     init(url: URL = Self.defaultURL, legacyURL: URL? = nil) {
         self.url = url
@@ -51,37 +53,37 @@ struct SessionHistory: Sendable {
             return try migrateLegacyIfPresent()
         }
         guard try hasValidSQLiteHeader(at: url) else {
-            let notice = try recoverCorruptDatabase(at: url)
-            return ([], notice)
+            return try recoverCorruptDatabase(at: url)
         }
         do {
-            let sessions = try readAllSessions()
+            let (sessions, imported) = try readAllSessions()
+            if imported { return (sessions, finishMigration()) }
+            if sessions.isEmpty { return try migrateLegacyIfPresent() }
             return (sessions, nil)
         } catch let Failure.sqlite(code, _) where code == SQLITE_CORRUPT || code == SQLITE_NOTADB {
-            let notice = try recoverCorruptDatabase(at: url)
-            return ([], notice)
+            return try recoverCorruptDatabase(at: url)
         } catch is DecodingError {
-            let notice = try recoverCorruptDatabase(at: url)
-            return ([], notice)
+            return try recoverCorruptDatabase(at: url)
         } catch Failure.corruptRow {
-            let notice = try recoverCorruptDatabase(at: url)
-            return ([], notice)
+            return try recoverCorruptDatabase(at: url)
         }
     }
 
     /// Replaces the full persisted table with `sessions` in a single transaction.
-    func save(_ sessions: [AgentSession]) throws {
+    func save(_ sessions: [AgentSession], importing: Bool = false) throws {
         try prepareDirectory()
         let db = try openDatabase(create: true)
         defer {
             sqlite3_close_v2(db)
             setDatabasePermissions()
         }
-        try ensureSchema(db)
+        if importing { try execute(db, "PRAGMA synchronous = FULL;") }
         try execute(db, "BEGIN IMMEDIATE TRANSACTION;")
         do {
+            try ensureSchema(db)
             try execute(db, "DELETE FROM sessions;")
             try upsert(sessions, in: db)
+            if importing { try execute(db, "PRAGMA user_version = 3;") }
             try execute(db, "COMMIT;")
         } catch {
             try? execute(db, "ROLLBACK;")
@@ -111,27 +113,40 @@ struct SessionHistory: Sendable {
     }
 
     private func migrateLegacyIfPresent() throws -> (sessions: [AgentSession], notice: String?) {
-        guard let legacyURL else { return ([], nil) }
-        let data: Data
-        do { data = try Data(contentsOf: legacyURL) }
-        catch CocoaError.fileReadNoSuchFile { return ([], nil) }
+        guard let legacyURL, let importingURL else { return ([], nil) }
+        let fm = FileManager.default
+        // Stage before reading, so the exact file we read stays recoverable until commit.
+        // Later writes to sessions-v2.json by a downgraded app remain untouched.
+        if !fm.fileExists(atPath: importingURL.path) {
+            guard fm.fileExists(atPath: legacyURL.path) else { return ([], nil) }
+            try fm.moveItem(at: legacyURL, to: importingURL)
+        }
+        let data = try Data(contentsOf: importingURL)
         do {
             let sessions = try JSONDecoder().decode([AgentSession].self, from: data)
-            try save(sessions)
-            let archived = migratedBackupURL(for: legacyURL)
-            try? FileManager.default.moveItem(at: legacyURL, to: archived)
-            return (sessions, nil)
+            try save(sessions, importing: true)
+            return (sessions, finishMigration())
         } catch is DecodingError {
             let backup = corruptBackupURL(for: legacyURL)
-            try FileManager.default.moveItem(at: legacyURL, to: backup)
+            try fm.moveItem(at: importingURL, to: backup)
             return ([], "Recovered unreadable session history to \(backup.lastPathComponent).")
         }
     }
 
-    private func readAllSessions() throws -> [AgentSession] {
+    /// Retry cleanup after a crash between COMMIT and unlink without hiding a healthy database.
+    private func finishMigration() -> String? {
+        guard let importingURL, unlink(importingURL.path) != 0, errno != ENOENT else { return nil }
+        let reason = String(cString: strerror(errno))
+        return "Could not remove the imported history file \(importingURL.lastPathComponent). \(reason)"
+    }
+
+    private func readAllSessions() throws -> (sessions: [AgentSession], imported: Bool) {
         let db = try openDatabase(create: false)
         defer { sqlite3_close_v2(db) }
-        guard try sessionsTableExists(db) else { return [] }
+        guard try hasRow(db, sql: "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sessions'") else {
+            return ([], false)
+        }
+        let imported = try hasRow(db, sql: "SELECT 1 FROM pragma_user_version WHERE user_version >= 3")
         let sql = "SELECT payload FROM sessions ORDER BY updated_at DESC;"
         var statement: OpaquePointer?
         try check(sqlite3_prepare_v2(db, sql, -1, &statement, nil), db: db)
@@ -147,11 +162,10 @@ struct SessionHistory: Sendable {
             let payload = Data(bytes: bytes, count: count)
             results.append(try decoder.decode(AgentSession.self, from: payload))
         }
-        return results
+        return (results, imported)
     }
 
-    private func sessionsTableExists(_ db: OpaquePointer) throws -> Bool {
-        let sql = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sessions' LIMIT 1;"
+    private func hasRow(_ db: OpaquePointer, sql: String) throws -> Bool {
         var statement: OpaquePointer?
         try check(sqlite3_prepare_v2(db, sql, -1, &statement, nil), db: db)
         defer { sqlite3_finalize(statement) }
@@ -271,7 +285,7 @@ struct SessionHistory: Sendable {
         return prefix.isEmpty || prefix == sqliteMagicHeader
     }
 
-    private func recoverCorruptDatabase(at fileURL: URL) throws -> String {
+    private func recoverCorruptDatabase(at fileURL: URL) throws -> (sessions: [AgentSession], notice: String?) {
         let fm = FileManager.default
         let backup = corruptBackupURL(for: fileURL)
         try fm.moveItem(at: fileURL, to: backup)
@@ -281,18 +295,17 @@ struct SessionHistory: Sendable {
                 try? fm.moveItem(at: sidecar, to: URL(fileURLWithPath: backup.path + suffix))
             }
         }
-        return "Recovered unreadable session history to \(backup.lastPathComponent)."
+        let notice = "Recovered unreadable session history to \(backup.lastPathComponent)."
+        // A crash during the very first write may leave only a partial SQLite header.
+        // Import staging now, before a fresh hook can create an unrelated first row.
+        guard let importingURL, fm.fileExists(atPath: importingURL.path) else { return ([], notice) }
+        let restored = try migrateLegacyIfPresent()
+        return (restored.sessions, [notice, restored.notice].compactMap { $0 }.joined(separator: " "))
     }
 
     private func corruptBackupURL(for fileURL: URL) -> URL {
         let ext = fileURL.pathExtension.nonEmpty ?? "sqlite"
         return fileURL.deletingPathExtension().appendingPathExtension("corrupt-\(UUID()).\(ext)")
-    }
-
-    private func migratedBackupURL(for fileURL: URL) -> URL {
-        let candidate = fileURL.deletingPathExtension().appendingPathExtension("migrated.json")
-        if !FileManager.default.fileExists(atPath: candidate.path) { return candidate }
-        return fileURL.deletingPathExtension().appendingPathExtension("migrated-\(UUID()).json")
     }
 
     private func execute(_ db: OpaquePointer, _ sql: String) throws {

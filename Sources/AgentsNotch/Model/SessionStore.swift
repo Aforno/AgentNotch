@@ -115,6 +115,14 @@ final class SessionStore {
         return PersistenceDelta(upserts: upserts, deletions: deletions)
     }
 
+    /// Retry the latest state of each ID, including any intervening changes or deletions.
+    func retryPersistence(_ delta: PersistenceDelta) {
+        for id in delta.upserts.map(\.id) + delta.deletions {
+            if indexByID[id] == nil { deletedSessionIDs.insert(id) }
+            else { dirtySessionIDs.insert(id) }
+        }
+    }
+
     /// Applies one event. Returns false only when it was dropped.
     @discardableResult
     func ingest(_ event: AgentEvent) -> Bool {
@@ -143,27 +151,16 @@ final class SessionStore {
     /// Installs persisted history. Pending replies died with the old process;
     /// active agents whose process exited are complete; the rest are unverified.
     func restore(_ saved: [AgentSession]) {
-        sessions = saved.map { Self.preparedForRestore($0).session }
         previousKnownActiveTopLevelIDs.removeAll(keepingCapacity: true)
         dirtySessionIDs.removeAll(keepingCapacity: true)
         deletedSessionIDs.removeAll(keepingCapacity: true)
         immediateFlushRequested = false
-        commit()
-    }
-
-    /// Merges restored history with live sessions that arrived before loading finished.
-    /// Live sessions always win over persisted snapshots.
-    func mergeRestored(_ saved: [AgentSession]) {
-        guard !saved.isEmpty else { return }
-        let liveIDs = Set(sessions.map(\.id))
-        var appended = false
-        for item in saved where !liveIDs.contains(item.id) {
+        sessions = saved.map { item in
             let prepared = Self.preparedForRestore(item)
-            sessions.append(prepared.session)
-            appended = true
             if prepared.changed { markDirty(prepared.session.id, immediate: prepared.session.state.isTerminal) }
+            return prepared.session
         }
-        if appended { commit() }
+        commit()
     }
 
     func update(_ change: (inout [AgentSession]) -> Void) {

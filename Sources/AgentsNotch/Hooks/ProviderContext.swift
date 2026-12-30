@@ -171,8 +171,7 @@ struct ProviderContext {
     }
 
     private struct CodexTurn: Hashable { let session: String; let turn: String; let path: String }
-    private enum ReviewerCacheEntry { case resolved(String?); case absent(stamp: FileStamp, searchedHistory: Bool) }
-    private enum TranscriptLookup { case found(String?); case notFound }
+    private enum ReviewerCacheEntry { case resolved(String); case absent(stamp: FileStamp, searchedHistory: Bool) }
     private static let reviewers = OSAllocatedUnfairLock(initialState: [CodexTurn: ReviewerCacheEntry]())
 
     /// Warm the cache from the newest chunk on tool use. Only permission requests
@@ -192,27 +191,27 @@ struct ProviderContext {
                 floorOffset = prevStamp.size > 4_096 ? prevStamp.size - 4_096 : 0
             }
         }
-        let lookup = transcriptReviewer(key, searchHistory: searchHistory, floorOffset: floorOffset)
+        // A matching turn_context can still be missing its reviewer. Codex may append it later.
+        let reviewer = transcriptReviewer(key, searchHistory: searchHistory, floorOffset: floorOffset)
         reviewers.withLock { cache in
             if cache.count >= 128, cache[key] == nil { cache.removeAll(keepingCapacity: true) }
-            if case let .found(value) = lookup { cache[key] = .resolved(value) }
+            if let reviewer { cache[key] = .resolved(reviewer) }
             else { cache[key] = .absent(stamp: stamp, searchedHistory: searchHistory) }
         }
-        if case let .found(value) = lookup { return value }
-        return nil
+        return reviewer
     }
 
     /// Read complete JSONL records newest first without splitting the 512 KiB chunk into an array.
-    private static func transcriptReviewer(_ key: CodexTurn, searchHistory: Bool, floorOffset: UInt64) -> TranscriptLookup {
-        guard let file = FileHandle(forReadingAtPath: key.path) else { return .notFound }
+    private static func transcriptReviewer(_ key: CodexTurn, searchHistory: Bool, floorOffset: UInt64) -> String? {
+        guard let file = FileHandle(forReadingAtPath: key.path) else { return nil }
         defer { try? file.close() }
-        guard var end = try? file.seekToEnd() else { return .notFound }
+        guard var end = try? file.seekToEnd() else { return nil }
         let chunk = 512 * 1024; let marker = Data(#""turn_context""#.utf8); let lowerLimit = searchHistory ? 0 : floorOffset
         var suffix = Data()
         while end > lowerLimit {
             let count = min(UInt64(chunk), end - lowerLimit); end -= count
             guard (try? file.seek(toOffset: end)) != nil,
-                  var data = try? file.read(upToCount: Int(count)), data.count == count else { return .notFound }
+                  var data = try? file.read(upToCount: Int(count)), data.count == count else { return nil }
             data.append(suffix)
             let boundary = end == 0 ? 0 : data.firstIndex(of: 0x0A) ?? data.endIndex
             var cursor = data[boundary...]
@@ -223,12 +222,12 @@ struct ProviderContext {
                 guard let record = JSONValue.decode(from: Data(line)),
                       record["type"]?.string == "turn_context", let context = record["payload"],
                       context.string("turn_id", "turnId") == key.turn else { continue }
-                return .found(context.string("approvals_reviewer", "approvalsReviewer")?.nonEmpty)
+                return context.string("approvals_reviewer", "approvalsReviewer")?.nonEmpty
             }
             guard searchHistory else { break }
             suffix = data.prefix(min(boundary, chunk))
         }
-        return .notFound
+        return nil
     }
 
     // MARK: Grok

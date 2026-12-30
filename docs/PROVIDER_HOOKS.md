@@ -61,8 +61,10 @@ table, and `HookMapper.map` is the single mapper.
   matchers use `.*` (`*` is invalid regex). Do not install `PreToolUse` (it
   requires `allow`/`deny`/`ask` and treats `{}` as deny). `Stop` writes
   `{"decision":"stop"}` so the turn can end.
-- **OpenCode**: The generated plugin translates OpenCode plugin events into
-  standard observer payloads before invoking the relay.
+- **OpenCode**: The generated plugin writes hook frames directly to the Unix
+  socket. It orders writes per session and lets later events through while a
+  permission request waits for an answer. Unserializable metadata leaves the
+  provider's own decision unchanged.
 
 All disk reads for enrichment live in `ProviderContext` (titles, hierarchy,
 workflows, and the Codex reviewer lookup). They never invent a live

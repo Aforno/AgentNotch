@@ -85,6 +85,15 @@ struct IntegrationPerformanceTests {
         let runtime = AppRuntime(socketURL: socket, answering: { true })
         try runtime.startServer()
         defer { runtime.stop() }
+        let (transitions, changes) = AsyncStream.makeStream(of: AgentState.self)
+        runtime.store.onChange = { [weak runtime] in
+            guard let store = runtime?.store else { return }
+            if let session = store.session("claude-code:s2") {
+                if session.pendingReply != nil || session.state == .running { changes.yield(session.state) }
+            } else if let session = store.session("codex:s1") {
+                changes.yield(session.state)
+            }
+        }
 
         // Passive hook replies and closes immediately while publishing to store.
         let passiveReq = HookRequest(
@@ -92,11 +101,9 @@ struct IntegrationPerformanceTests {
             environment: ["TERM_PROGRAM": "ghostty"],
             payload: Data(#"{"session_id":"s1","tool_name":"Bash","tool_input":{"command":"swift test"}}"#.utf8)
         )
-        let passiveReply = await Task.detached { HookSocket.send(passiveReq, to: socket, timeout: 2) }.value
+        let passiveReply = try await blockingClient { HookSocket.send(passiveReq, to: socket, timeout: 2) }.value
         #expect(passiveReply == HookRequest.passiveResponse(provider: "codex", event: "PreToolUse"))
-        for _ in 0..<40 where runtime.store.session("codex:s1")?.state != .executingTool {
-            try? await Task.sleep(for: .milliseconds(15))
-        }
+        #expect(try await next(from: transitions) == .executingTool)
         let active = try #require(runtime.store.session("codex:s1"))
         #expect(active.state == .executingTool)
         #expect(active.origin?.terminalProgram == "ghostty")
@@ -106,16 +113,14 @@ struct IntegrationPerformanceTests {
             provider: "claude-code", event: "PermissionRequest", answer: true, parentPID: 0, environment: [:],
             payload: Data(#"{"session_id":"s2","tool_name":"Bash","tool_input":{"command":"git status"}}"#.utf8)
         )
-        let holdTask = Task.detached { HookSocket.send(holdReq, to: socket, timeout: 5) }
-        for _ in 0..<60 where runtime.store.session("claude-code:s2")?.pendingReply == nil {
-            try? await Task.sleep(for: .milliseconds(15))
-        }
+        let holdTask = blockingClient { HookSocket.send(holdReq, to: socket, timeout: 5) }
+        #expect(try await next(from: transitions) == .waitingForUser)
         let waiting = try #require(runtime.store.session("claude-code:s2"))
         #expect(runtime.canAnswer(waiting))
         runtime.answer(waiting, .allow)
-        let decisionData = try #require(await holdTask.value)
+        let decisionData = try #require(try await holdTask.value)
         #expect(String(decoding: decisionData, as: UTF8.self).contains(#""behavior":"allow""#))
-        #expect(runtime.store.session("claude-code:s2")?.state == .running)
+        #expect(try await next(from: transitions) == .running)
     }
 
     @Test @MainActor func integrationsRefreshAllHoistsRelayPrepAndReportsMissingRelayOnlyForInstalled() async throws {
@@ -323,18 +328,19 @@ struct IntegrationPerformanceTests {
         )
         #expect(controller.hasHostingView && controller.hasPointerMonitors && !runtime.surfaceHidden)
 
-        // Move pointer to non-notched external display: hostingView detaches, but pointer monitors stay alive.
+        // The window hides on the external display, but keeps the same SwiftUI state and monitors.
+        let host = try #require(controller.window?.contentView)
         pointerLocation = NSPoint(x: 2000, y: 500)
         now += NotchPanelController.pointerCheckInterval + 0.01
         controller.handlePointerMoved()
-        #expect(!controller.hasHostingView && runtime.surfaceHidden)
+        #expect(controller.window?.contentView === host && runtime.surfaceHidden)
         #expect(controller.hasPointerMonitors)
 
         // Move pointer back to notched MacBook display: notch reappears cleanly.
         pointerLocation = NSPoint(x: 500, y: 500)
         now += NotchPanelController.pointerCheckInterval + 0.01
         controller.handlePointerMoved()
-        #expect(controller.hasHostingView && !runtime.surfaceHidden && controller.hasPointerMonitors)
+        #expect(controller.window?.contentView === host && !runtime.surfaceHidden && controller.hasPointerMonitors)
     }
 
     @Test @MainActor func startupImmediateFlushIsPreservedAcrossAsyncHistoryLoad() async throws {
@@ -347,10 +353,10 @@ struct IntegrationPerformanceTests {
             timestamp: Date(timeIntervalSince1970: 100), origin: deadOrigin
         ))])
 
-        // Very long debounce proves immediateFlushRequested was NOT dropped during mergeRestored.
+        // A long interval distinguishes the immediate startup flush from a normal batched save.
         let runtime = AppRuntime(
             socketURL: dir.appendingPathComponent("agent.sock"), history: history,
-            installer: HookInstaller(home: dir, bundledRelay: nil), saveDebounce: .seconds(60)
+            installer: HookInstaller(home: dir, bundledRelay: nil), saveInterval: .seconds(60)
         )
         runtime.start()
         defer { runtime.stop() }
