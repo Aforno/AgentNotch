@@ -1,18 +1,12 @@
 import AgentsNotchCore
+import Darwin
 import Foundation
 import Observation
 
-enum SessionDestination: Equatable {
-    case notch(String)
-    case activityCenter(String)
-}
+enum SessionDestination: Equatable { case notch(String), activityCenter(String) }
 
 /// Windows and panels the runtime can ask the app delegate to show.
-enum Route {
-    case activityCenter(search: Bool)
-    case settings
-    case onboarding
-}
+enum Route { case activityCenter(search: Bool), settings, onboarding }
 
 /// Wires the hook server, session store, history, integrations, and
 /// notifications together. Views read state from here and call its actions.
@@ -41,23 +35,40 @@ final class AppRuntime {
     @ObservationIgnored private let socketURL: URL
     @ObservationIgnored private let history: SessionHistory
     @ObservationIgnored private let answering: @Sendable () -> Bool
+    @ObservationIgnored private let saveDebounce: Duration
+    @ObservationIgnored private let reconnectGraceDuration: TimeInterval
+    @ObservationIgnored private let pruneInterval: Duration
     @ObservationIgnored private var server: HookServer?
     /// The payload behind each held hook, needed to format its answer.
     @ObservationIgnored private var waiters: [UUID: (provider: AgentProvider, payload: HookPayload)] = [:]
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
+    @ObservationIgnored private var historyLoadTask: Task<Void, Never>?
+    @ObservationIgnored private var reconnectTask: Task<Void, Never>?
+    @ObservationIgnored private var pruneTask: Task<Void, Never>?
     @ObservationIgnored private var saveTask: Task<Void, Never>?
-
+    @ObservationIgnored private var exitSources: [Int32: DispatchSourceProcess] = [:]
     @ObservationIgnored private let historyQueue = DispatchQueue(label: "agentnotch.history", qos: .utility)
     @ObservationIgnored private var canSaveHistory = false
+    @ObservationIgnored private var saveInFlight = false
+    @ObservationIgnored private var savePendingAfterFlight = false
+    @ObservationIgnored private var immediateFlushPending = false
+    @ObservationIgnored private var isRunning = false
 
     /// Restored sessions stay `.unknown` this long before they are assumed finished.
     static let reconnectGrace: TimeInterval = 90
+    static let defaultSaveDebounce: Duration = .milliseconds(2500)
+    static let defaultPruneInterval: Duration = .seconds(3600)
 
     init(socketURL: URL = HookSocket.defaultURL, history: SessionHistory = SessionHistory(),
-         installer: HookInstaller = HookInstaller(), answering: @escaping @Sendable () -> Bool = { AppRuntime.answersFromNotch }) {
+         installer: HookInstaller = HookInstaller(), answering: @escaping @Sendable () -> Bool = { AppRuntime.answersFromNotch },
+         saveDebounce: Duration = AppRuntime.defaultSaveDebounce, reconnectGrace: TimeInterval = AppRuntime.reconnectGrace,
+         pruneInterval: Duration = AppRuntime.defaultPruneInterval) {
         self.socketURL = socketURL
         self.history = history
         self.answering = answering
+        self.saveDebounce = saveDebounce
+        self.reconnectGraceDuration = reconnectGrace
+        self.pruneInterval = pruneInterval
         integrations = Integrations(installer: installer)
         notifications.onOpenSession = { [weak self] in self?.present($0) }
         notifications.onAnswer = { [weak self] id, replyID, decision in
@@ -74,32 +85,37 @@ final class AppRuntime {
     }
 
     func start() {
-        do {
-            let saved = try history.load()
-            historyNotice = saved.notice
-            store.restore(saved.sessions)
-            canSaveHistory = true
-        } catch {
-            historyNotice = "Session history could not be loaded. Saving is paused. \(error.localizedDescription)"
-        }
-        store.onChange = { [weak self] in self?.scheduleSave() }
-        tasks = [
-            Task { await self.listen() },
-            Task { await self.integrations.refreshAll(answering: self.answering()) },
-            Task { await self.maintain() },
-        ]
+        isRunning = true
+        store.onChange = { [weak self] in self?.handleStoreChange() }
+        // Bind the hook socket immediately; history loads off MainActor in parallel.
+        let listenTask = Task { await self.listen() }
+        let loadTask = Task { await self.loadHistory() }
+        historyLoadTask = loadTask
+        tasks = [listenTask, Task { await self.integrations.refreshAll(answering: self.answering()) }, loadTask]
         updates.start()
     }
 
+    /// Awaits completion of the asynchronous startup history load (useful in tests).
+    func waitForHistoryLoad() async { await historyLoadTask?.value }
+
     func stop() {
+        isRunning = false
         tasks.forEach { $0.cancel() }
+        tasks.removeAll()
+        historyLoadTask = nil
+        for task in [reconnectTask, pruneTask, saveTask] { task?.cancel() }
+        (reconnectTask, pruneTask, saveTask) = (nil, nil, nil)
+        exitSources.values.forEach { $0.cancel() }
+        exitSources.removeAll()
         server?.stop()
         server = nil
-        saveTask?.cancel()
         guard canSaveHistory else { return }
-        canSaveHistory = false
-        let sessions = store.sessions
-        historyQueue.sync { try? history.save(sessions) }
+        (canSaveHistory, savePendingAfterFlight, immediateFlushPending) = (false, false, false)
+        let delta = store.consumePersistenceDelta()
+        historyQueue.sync {
+            guard !delta.isEmpty else { return }
+            try? history.apply(upserts: delta.upserts, deletions: delta.deletions)
+        }
     }
 
     // MARK: Hooks
@@ -110,9 +126,7 @@ final class AppRuntime {
             Self.respond(to: request, answering: answering(),
                          publish: { intake in Task { @MainActor in self?.receive(intake) } },
                          report: { hook in Task { @MainActor in self?.integrations.noteUnrecognized(hook) } })
-        }, onHangUp: { [weak self] id in
-            Task { @MainActor in self?.hangUp(id) }
-        })
+        }, onHangUp: { [weak self] id in Task { @MainActor in self?.hangUp(id) } })
         try server.start()
         self.server = server
         serverError = nil
@@ -122,10 +136,7 @@ final class AppRuntime {
     private func listen() async {
         for attempt in 0... {
             if Task.isCancelled { return }
-            do {
-                try startServer()
-                return
-            } catch {
+            do { try startServer(); return } catch {
                 serverError = error.localizedDescription
                 try? await Task.sleep(for: .seconds(min(30, 1 << min(attempt, 5))))
                 if Task.isCancelled { return }
@@ -197,9 +208,7 @@ final class AppRuntime {
         guard let previous, let session = store.session(previous.id) else { return }
         if canAnswer(session) {
             notifications.sessionChanged(session, from: previous, waitingCount: store.attentionSessions.count, canAnswer: true)
-        } else {
-            notifications.clear(session.id)
-        }
+        } else { notifications.clear(session.id) }
     }
 
     func canAnswer(_ session: AgentSession) -> Bool {
@@ -209,8 +218,7 @@ final class AppRuntime {
     func answer(_ session: AgentSession, _ decision: ReplyDecision) {
         guard canAnswer(session), let reply = session.pendingReply, let waiter = waiters[reply.id],
               store.session(session.id)?.pendingReply?.id == reply.id else { return }
-        let output = HookMapper.output(for: decision, provider: waiter.provider, payload: waiter.payload)
-        let delivered = server?.answer(reply.id, with: output)
+        let delivered = server?.answer(reply.id, with: HookMapper.output(for: decision, provider: waiter.provider, payload: waiter.payload))
         hangUp(reply.id)
         guard delivered == true else { return }
         // The reducer keeps the session waiting if another connection still needs a decision.
@@ -219,46 +227,119 @@ final class AppRuntime {
 
     /// Re-installs hooks after the answer-mode or privacy preference changes.
     func answerModeChanged() {
-        if !answering() {
-            for id in waiters.keys { release(id) }
-        }
+        if !answering() { for id in waiters.keys { release(id) } }
         Task { await integrations.refreshAll(answering: answering()) }
     }
 
-    // MARK: Housekeeping
+    // MARK: Persistence & Event-Driven Maintenance
 
-    /// One slow loop for every timer: reconnect grace, Cursor exits, retention.
-    private func maintain() async {
-        let launched = Date()
-        await restoreGrokWorkflows()
-        var graceExpired = false
-        while !Task.isCancelled {
-            if !graceExpired, Date().timeIntervalSince(launched) > Self.reconnectGrace {
-                graceExpired = true
-                store.completeUnknown()
-            }
-            store.completeExitedSessions()
+    private func loadHistory() async {
+        let history = self.history
+        do {
+            let saved = try await Task.detached(priority: .userInitiated) { try history.load() }.value
+            guard !Task.isCancelled, isRunning else { return }
+            historyNotice = saved.notice
+            store.mergeRestored(saved.sessions)
+            canSaveHistory = true
+            if store.hasPendingPersistenceDelta { scheduleSave(immediate: store.consumeImmediateFlush()) }
+            await restoreGrokWorkflows()
+            guard !Task.isCancelled, isRunning else { return }
+            syncExitWatchers()
+            armReconnectGrace()
             pruneHistory()
-            try? await Task.sleep(for: .seconds(3))
+        } catch {
+            guard !Task.isCancelled, isRunning else { return }
+            historyNotice = "Session history could not be loaded. Saving is paused. \(error.localizedDescription)"
+        }
+    }
+
+    private func handleStoreChange() {
+        syncExitWatchers()
+        if !store.hasUnknownSessions, let reconnectTask { reconnectTask.cancel(); self.reconnectTask = nil }
+        let immediate = store.consumeImmediateFlush()
+        if canSaveHistory { scheduleSave(immediate: immediate) }
+    }
+
+    private func armReconnectGrace() {
+        reconnectTask?.cancel(); reconnectTask = nil
+        guard store.hasUnknownSessions else { return }
+        let delay = reconnectGraceDuration
+        reconnectTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
+            self?.reconnectTask = nil; self?.store.completeUnknown()
+        }
+    }
+
+    private func syncExitWatchers() {
+        let wanted = store.exitWatchedPIDs
+        for (pid, source) in exitSources where !wanted.contains(pid) { source.cancel(); exitSources.removeValue(forKey: pid) }
+        for pid in wanted where exitSources[pid] == nil {
+            let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
+            source.setEventHandler { [weak self] in
+                MainActor.assumeIsolated {
+                    self?.exitSources.removeValue(forKey: pid)?.cancel()
+                    self?.store.completeExitedSessions(exitedPID: pid)
+                }
+            }
+            exitSources[pid] = source
+            source.resume()
+            if kill(pid, 0) != 0, errno == ESRCH {
+                exitSources.removeValue(forKey: pid)?.cancel()
+                Task { @MainActor [weak self] in self?.store.completeExitedSessions(exitedPID: pid) }
+            }
         }
     }
 
     func pruneHistory() {
         let days = UserDefaults.standard.integer(forKey: AppPreferences.Key.historyRetentionDays)
-        guard let window = SessionHistory.retention(days: days) else { return }
+        guard let window = SessionHistory.retention(days: days) else { pruneTask?.cancel(); pruneTask = nil; return }
         store.prune(completedBefore: Date().addingTimeInterval(-window))
+        guard isRunning, pruneTask == nil else { return }
+        let interval = pruneInterval
+        pruneTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: interval)
+                guard !Task.isCancelled, let self else { return }
+                let days = UserDefaults.standard.integer(forKey: AppPreferences.Key.historyRetentionDays)
+                guard let window = SessionHistory.retention(days: days) else { return self.pruneTask = nil }
+                self.store.prune(completedBefore: Date().addingTimeInterval(-window))
+            }
+        }
     }
 
-    private func scheduleSave() {
-        guard canSaveHistory, saveTask == nil else { return }
-        saveTask = Task {
-            try? await Task.sleep(for: .milliseconds(500))
-            guard !Task.isCancelled else { return }
-            saveTask = nil
-            let sessions = store.sessions
-            historyQueue.async { [history] in
-                do { try history.save(sessions) }
-                catch { Task { @MainActor in self.historyNotice = "Could not save session history: \(error.localizedDescription)" } }
+    private func scheduleSave(immediate: Bool = false) {
+        guard canSaveHistory else { return }
+        if immediate { immediateFlushPending = true }
+        if saveInFlight { return savePendingAfterFlight = true }
+        saveTask?.cancel()
+        if immediateFlushPending { saveTask = nil; return flushPendingSave() }
+        let delay = saveDebounce
+        saveTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            self.saveTask = nil; self.flushPendingSave()
+        }
+    }
+
+    private func flushPendingSave() {
+        guard canSaveHistory, !saveInFlight else { return }
+        immediateFlushPending = false
+        let delta = store.consumePersistenceDelta()
+        guard !delta.isEmpty else { return }
+        saveInFlight = true
+        historyQueue.async { [weak self, history] in
+            var failure: String?
+            do { try history.apply(upserts: delta.upserts, deletions: delta.deletions) }
+            catch { failure = "Could not save session history: \(error.localizedDescription)" }
+            let message = failure
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let message { self.historyNotice = message }
+                self.saveInFlight = false
+                if self.savePendingAfterFlight {
+                    self.savePendingAfterFlight = false; self.scheduleSave(immediate: self.immediateFlushPending)
+                }
             }
         }
     }
@@ -266,6 +347,7 @@ final class AppRuntime {
     /// Only persisted, unverified sessions may take lifecycle evidence from Grok's files.
     private func restoreGrokWorkflows() async {
         let candidates = store.sessions.filter { $0.provider == .grok && $0.state == .unknown }
+        guard !candidates.isEmpty else { return }
         let home = integrations.installer.home
         let evidence = await Task.detached(priority: .utility) {
             candidates.compactMap { ProviderContext.restoredWorkflow(for: $0, home: home) }
@@ -281,7 +363,6 @@ final class AppRuntime {
 
     // MARK: Navigation
 
-    /// Surface conflicts on launch as well as when choosing a new shortcut.
     @discardableResult
     func setShortcut(_ choice: GlobalShortcutChoice, for slot: GlobalShortcut.Slot) -> Bool {
         let registered = shortcuts?.register(choice, for: slot) == true
@@ -289,35 +370,20 @@ final class AppRuntime {
         return registered
     }
 
-    /// Shows a session in the notch when it is there, otherwise in Activity Center.
     func present(_ sessionID: String) {
         guard store.session(sessionID) != nil else { return }
         if panel?.isSurfaceEnabled == true, store.group(containing: sessionID)?.isActive == true {
-            requestedSession = .notch(sessionID)
-            panel?.show()
+            requestedSession = .notch(sessionID); panel?.show()
         } else {
-            requestedSession = .activityCenter(sessionID)
-            route(.activityCenter(search: false))
+            requestedSession = .activityCenter(sessionID); route(.activityCenter(search: false))
         }
     }
 
-    func consumeRequestedSession() {
-        requestedSession = nil
-    }
-
-    func openActivityCenter(search: Bool = false) {
-        if search { searchRequest += 1 }
-        route(.activityCenter(search: search))
-    }
-
+    func consumeRequestedSession() { requestedSession = nil }
+    func openActivityCenter(search: Bool = false) { if search { searchRequest += 1 }; route(.activityCenter(search: search)) }
     func toggleNotch() {
         guard panel?.isSurfaceEnabled == true else { return openActivityCenter() }
-        panel?.show()
-        notchToggleRequest += 1
+        panel?.show(); notchToggleRequest += 1
     }
-
-    func openSettings(_ pane: SettingsPane? = nil) {
-        if let pane { settingsPane = pane }
-        route(.settings)
-    }
+    func openSettings(_ pane: SettingsPane? = nil) { if let pane { settingsPane = pane }; route(.settings) }
 }

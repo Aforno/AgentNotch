@@ -210,21 +210,22 @@ struct SessionStoreTests {
         #expect(session?.totalWaitingDuration() == 25)
     }
 
-    @Test func duplicateLaunchAndFailedHistoryRecoveryPreserveTheOriginalFile() throws {
+    @Test func duplicateLaunchAndFailedHistoryRecoveryPreserveTheOriginalFile() async throws {
         let fm = FileManager.default
         let home = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let history = SessionHistory(url: home.appendingPathComponent("sessions.json"))
+        let history = SessionHistory(url: home.appendingPathComponent("sessions.sqlite"))
         let runtime = AppRuntime(socketURL: home.appendingPathComponent("test.sock"), history: history, installer: HookInstaller(home: home))
         defer { try? fm.removeItem(at: home) }
         try history.save([AgentSession(event: event("saved", .running, at: 1))])
         runtime.stop()
         #expect(try history.load().sessions.map(\.id) == ["saved"])
 
-        let corrupt = Data("invalid json".utf8)
+        let corrupt = Data("invalid sqlite".utf8)
         try corrupt.write(to: history.url)
         try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: home.path)
         defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: home.path) }
         runtime.start()
+        await runtime.waitForHistoryLoad()
         #expect(runtime.historyNotice?.contains("Saving is paused") == true)
         try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: home.path)
         runtime.stop()

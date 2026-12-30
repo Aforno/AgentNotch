@@ -48,9 +48,15 @@ enum OpenDestination: Hashable, Identifiable {
         case let .application(origin):
             Self.activate(origin)
         case let .terminal(origin):
-            Self.focusPane(origin)
+            Task.detached(priority: .userInitiated) { Self.focusPane(origin) }
             if let url = Self.iTermRevealURL(origin), NSWorkspace.shared.open(url) { return }
-            if let script = Self.terminalFocusScript(origin), NSAppleScript(source: script)?.executeAndReturnError(nil) != nil {
+            if let script = Self.terminalFocusScript(origin) {
+                Task.detached(priority: .userInitiated) {
+                    let succeeded = NSAppleScript(source: script)?.executeAndReturnError(nil) != nil
+                    if !succeeded {
+                        await Self.activate(origin)
+                    }
+                }
                 return
             }
             Self.activate(origin)
