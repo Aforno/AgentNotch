@@ -139,8 +139,22 @@ if [[ -z "$DOWNLOAD_PREFIX" ]]; then
     DOWNLOAD_PREFIX="https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/"
   fi
 fi
+# Sparkle pairs an archive with a sibling .txt file for inline release notes.
+SECTION="$VERSION"
+if [[ "$DOWNLOAD_PREFIX" == */nightly*/ ]]; then SECTION="Unreleased"; fi
+NOTES="$ARCHIVES_DIR/$(basename "${ARCHIVE%.*}").txt"
+awk -v section="[$SECTION]" '
+  /^## / { active = ($2 == section); next }
+  !active || !NF { next }
+  { gsub(/\*\*|`/, "") }
+  /^  / { sub(/^ +/, " "); printf "%s", $0; next }
+  /^### / { sub(/^### /, ""); if (seen) printf "\n" }
+  { sub(/^- /, "• "); printf "%s%s", seen ? "\n" : "", $0; seen = 1 }
+' "$ROOT_DIR/CHANGELOG.md" > "$NOTES"
+
 printf '%s\n' "$PRIVATE_KEY" | "$GENERATE_APPCAST" \
   --ed-key-file - \
+  --embed-release-notes \
   --maximum-deltas 0 \
   --download-url-prefix "$DOWNLOAD_PREFIX" \
   --link "https://github.com/${GITHUB_REPOSITORY}" \

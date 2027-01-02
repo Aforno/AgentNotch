@@ -286,7 +286,9 @@ private struct UpdateSection: View {
         case .checking: ProgressView().controlSize(.small)
         case .upToDate: Label("Up to date", systemImage: "checkmark.circle.fill").foregroundStyle(Palette.success)
         case .aheadOfStable: link("Download latest stable", updates.stableReleasePage)
-        case let .available(version, _): Button("Install \(version)") { updates.download() }.buttonStyle(.prominent)
+        case let .available(version, notes, _):
+            UpdateButton(version: version, notes: notes, install: updates.download)
+                .id(version)
         case let .downloading(_, progress): ProgressView(value: progress).frame(width: 72).controlSize(.small)
         case .ready: Button("Restart to Update") { updates.install() }.buttonStyle(.prominent)
         case .installing: ProgressView().controlSize(.small)
