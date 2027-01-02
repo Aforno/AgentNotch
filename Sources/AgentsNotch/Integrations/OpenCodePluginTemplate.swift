@@ -286,11 +286,10 @@ enum OpenCodePluginTemplate {
           },
         })
 
-        // Observe admitted prompts, not pre-admission attempts. Idle also follows failures,
-        // so only execution outcomes settle turns.
+        // Idle also follows failures, so only execution outcomes settle turns.
         const lifecycle = {
           "session.created": "SessionStart",
-          "session.inbox.enqueued": "UserPromptSubmit",
+          "session.inbox.delivered": "UserPromptSubmit",
           "session.execution.started": "UserPromptSubmit",
           "session.execution.succeeded": "Stop",
           "session.execution.failed": "StopFailure",
@@ -303,25 +302,37 @@ enum OpenCodePluginTemplate {
         }
 
         const observe = async (ctx, signal) => {
-          const stream = ctx.event.subscribe({ signal, types: Object.keys(lifecycle) })
+          const prompts = new Map()
+          const types = [...Object.keys(lifecycle), "session.inbox.enqueued", "session.inbox.cancelled"]
+          const stream = ctx.event.subscribe({ signal, types })
           for await (const event of stream) {
             const { type, data, created, location } = event
             if (signal.aborted) return
             if (location && (location.directory !== ctx.location.directory ||
                 location.workspaceID !== ctx.location.workspaceID)) continue
+            const session = data.sessionID ?? data.form?.sessionID
+            if (!session || session === "global") continue
+            // A queued follow-up must not retire an outstanding permission. Only delivery
+            // starts the new prompt. Bound retained title text even if cancellation is lost.
+            if (type === "session.inbox.enqueued" && data.item?.type === "user") {
+              if (prompts.size >= 128) prompts.delete(prompts.keys().next().value)
+              prompts.set(data.inboxID, data.item.payload.text.slice(0, 1024))
+            }
+            const prompt = prompts.get(data.inboxID)
+            if (type === "session.inbox.cancelled" || type === "session.inbox.delivered") prompts.delete(data.inboxID)
             const hook = lifecycle[type]
-            if (!hook || (type === "session.inbox.enqueued" && data.item.type !== "user")) continue
+            if (!hook || (type === "session.inbox.delivered" && prompt === undefined)) continue
             emit({
-              session_id: data.sessionID ?? data.form?.sessionID,
+              session_id: session,
               cwd: data.location?.directory ?? location?.directory ?? ctx.location.directory,
               hook_event_name: type === "permission.replied" && data.reply === "reject" ? "PermissionDenied" : hook,
               timestamp: created,
               parent_session_id: data.parentID,
-              prompt: data.item?.payload?.text,
+              prompt,
               reason: data.reason,
               error: data.error && errorMessage(data.error),
               notification_type: data.form && "agent_needs_input",
-              message: data.form?.fields?.[0]?.title ?? data.form?.title,
+              message: data.form?.fields?.[0]?.title || data.form?.title,
             })
           }
         }
@@ -351,10 +362,20 @@ enum OpenCodePluginTemplate {
             if (decision) event.effect = decision
           })
           const controller = new AbortController()
-          void observe(ctx, controller.signal).catch((error) => {
-            if (!controller.signal.aborted) console.warn("Agent Notch event subscription failed", error)
-          })
-          return () => controller.abort()
+          let retry
+          const subscribe = async () => {
+            try {
+              await observe(ctx, controller.signal)
+            } catch (error) {
+              if (!controller.signal.aborted) console.warn("Agent Notch event subscription failed", error)
+            }
+            if (!controller.signal.aborted) retry = setTimeout(subscribe, 1000)
+          }
+          void subscribe()
+          return () => {
+            controller.abort()
+            clearTimeout(retry)
+          }
         }
 
         // OpenCode 1.18.29+ calls server(), while OpenCode 2 calls setup().

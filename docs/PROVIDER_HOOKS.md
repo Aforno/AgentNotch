@@ -65,13 +65,13 @@ table, and `HookMapper.map` is the single mapper.
   matchers use `.*` (`*` is invalid regex). Do not install `PreToolUse` (it
   requires `allow`/`deny`/`ask` and treats `{}` as deny). `Stop` writes
   `{"decision":"stop"}` so the turn can end.
-- **OpenCode** uses one [dual-version plugin](https://opencode.ai/docs/build/plugins/migrate-v1)
-  for V2 and V1 starting at 1.18.29. Agent Notch refreshes its managed plugin
-  on startup. Restart OpenCode to load the update. V2 subscribes to admitted
-  prompts, execution outcomes, forms, and permission replies. Tool hooks
-  report individual calls and failures. Both versions write frames directly
-  to the Unix socket in session order while allowing later events through
-  during an outstanding permission request.
+- **OpenCode**: The generated plugin writes hook frames directly to the Unix
+  socket. It orders writes per session and lets later events through while a
+  permission request waits for an answer. One [dual-version plugin](https://opencode.ai/docs/build/plugins/migrate-v1)
+  supports V2 and V1 starting at 1.18.29. Agent Notch refreshes the managed
+  plugin on startup. Restart OpenCode to load the update. V2 tracks delivered
+  prompts, execution outcomes, session forms, tool calls, and permission replies.
+  Queuing a follow-up leaves the current approval available.
 
 All disk reads for enrichment live in `ProviderContext` (titles, hierarchy,
 workflows, and the Codex reviewer lookup). They never invent a live
