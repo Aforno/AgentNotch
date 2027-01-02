@@ -36,7 +36,7 @@ extension AgentProvider {
             HookSpec(path: ".claude/settings.json", layout: .grouped, events: [
                 "SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest",
                 "PermissionDenied", "Notification", "Elicitation", "ElicitationResult", "Stop", "StopFailure",
-                "SessionEnd", "SubagentStart", "SubagentStop",
+                "Interrupt", "SessionEnd", "SubagentStart", "SubagentStop",
             ])
         case .grok:
             HookSpec(path: ".grok/hooks/agentnotch.json", layout: .grouped, events: [

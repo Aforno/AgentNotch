@@ -16,7 +16,7 @@ enum HookEventName: String, Codable, Sendable {
     case notification = "Notification"
     case stop = "Stop"
     case stopFailure = "StopFailure"
-    /// A turn ended without a genuine completion (Grok StopCancelled, Codex Interrupt).
+    /// A turn ended without a genuine completion (Grok StopCancelled, Codex or Claude Interrupt).
     case stopCancelled = "StopCancelled"
     case sessionEnd = "SessionEnd"
     case subagentStart = "SubagentStart"
@@ -174,7 +174,7 @@ struct HookPayload: Sendable {
             hookEventName: firstString(in: root, "hookEventName", "hook_event_name") ?? "",
             transcriptPath: firstString(in: root, "transcriptPath", "transcript_path"),
             turnId: firstString(in: root, "turnId", "turn_id"),
-            promptId: firstString(in: root, "promptId"),
+            promptId: firstString(in: root, "promptId", "prompt_id")?.nonEmpty,
             approvalsReviewer: firstString(in: root, "approvalsReviewer", "approvals_reviewer"),
             prompt: firstString(in: root, "prompt"), source: firstString(in: root, "source"),
             reason: firstString(in: root, "reason", "status", "terminationReason"),
@@ -317,7 +317,7 @@ extension HookPayload: Decodable {
         hookEventName = values.first(String.self, "hookEventName", "hook_event_name") ?? ""
         transcriptPath = values.first(String.self, "transcriptPath", "transcript_path")
         turnId = values.first(String.self, "turnId", "turn_id")
-        promptId = values.first(String.self, "promptId")
+        promptId = values.first(String.self, "promptId", "prompt_id")?.nonEmpty
         approvalsReviewer = values.first(String.self, "approvalsReviewer", "approvals_reviewer")
         prompt = values.first(String.self, "prompt")
         source = values.first(String.self, "source")

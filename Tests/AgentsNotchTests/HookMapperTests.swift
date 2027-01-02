@@ -24,6 +24,42 @@ struct HookMapperTests {
         #expect(stop.events.first?.activity == "Done.")
     }
 
+    @Test func claudeInterruptSettlesOnlyItsOwnTurn() throws {
+        func event(_ name: String, prompt: String) throws -> AgentEvent {
+            let json = #"""
+            {"hook_event_name":"\#(name)","session_id":"s","prompt_id":"\#(prompt)","tool_name":"Bash"}
+            """#
+            return try #require(intake(json, answer: true)?.events.first)
+        }
+        var session = AgentSession(event: try event("UserPromptSubmit", prompt: "first"))
+        session.apply(try event("UserPromptSubmit", prompt: "next"))
+        for _ in 0..<AgentSession.eventLimit {
+            session.apply(try event("PostToolUse", prompt: "next"))
+        }
+        session = try JSONDecoder().decode(AgentSession.self, from: JSONEncoder().encode(session))
+        let approval = try event("PermissionRequest", prompt: "next")
+        let reply = try #require(approval.pendingReply)
+        session.apply(approval)
+        session.apply(try event("Interrupt", prompt: "first"))
+        session.apply(try event("PermissionRequest", prompt: "first"))
+        #expect(session.state == .waitingForUser)
+        #expect(session.pendingReplies == [reply])
+
+        let cancelled = #"""
+        {"session_id":"s","prompt_id":"next","hook_event_name":"Interrupt","source":"user","reason":"permission_denied","via":"terminal"}
+        """#
+        let interrupt = try #require(intake(cancelled)?.events.first)
+        session.apply(interrupt)
+        session.apply(try event("PostToolUse", prompt: "next"))
+        session.apply(try event("Stop", prompt: "next"))
+        session.apply(try event("UserPromptSubmit", prompt: "next"))
+        #expect(session.state == .completed && session.activity == "Stopped")
+        #expect(session.completedAt == interrupt.timestamp)
+        #expect(session.pendingReplies.isEmpty)
+        session.apply(try event("UserPromptSubmit", prompt: "third"))
+        #expect(session.state == .thinking)
+    }
+
     @Test func promptSetsTheTaskTitle() throws {
         let prompt = try #require(intake(#"{"hook_event_name":"UserPromptSubmit","session_id":"s","prompt":"Fix the login bug"}"#))
         #expect(prompt.events.first?.state == .thinking)

@@ -36,6 +36,13 @@ table, and `HookMapper.map` is the single mapper.
   user interrupts. Codex has no `StopCancelled` or `StopFailure`.
 - **Claude Code**: Uses exec-form `command`/`args` and async empty-stdout
   handlers by default. Ignores `idle_prompt` (a delayed ping after `Stop`).
+  On startup, existing installations gain a passive
+  [`Interrupt` hook](https://code.claude.com/docs/en/hooks#interrupt) for
+  Claude Code 2.1.335 and later. Interrupts from any source mark the turn
+  as **Stopped**, release pending approvals, and skip completion alerts.
+  When Claude supplies `prompt_id`, a delayed interrupt cannot end a newer
+  prompt. Claude skips this hook on exit and when Ctrl+Enter sends queued
+  messages.
 - **Grok Build** has one integration for the [Agents Window](https://docs.grok.com/build/agents-window/hooks)
   and [Terminal UI](https://docs.grok.com/build/features/hooks). Install writes
   both hook files. On startup, Agent Notch detects its own hooks in either

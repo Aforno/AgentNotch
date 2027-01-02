@@ -293,7 +293,7 @@ final class SessionStore {
                 active.append(session)
                 if session.state == .waitingForUser { attention.append(session) }
                 if !session.isSubagent, session.state != .unknown { knownActiveTopLevel.insert(session.id) }
-            } else if !session.isSubagent, previousKnownActiveTopLevelIDs.contains(session.id),
+            } else if !session.isSubagent, previousKnownActiveTopLevelIDs.contains(session.id), !session.endedByClaudeInterrupt,
                       newlyFinished.map({ session.updatedAt > $0.updatedAt }) ?? true {
                 newlyFinished = session
             }
