@@ -75,10 +75,12 @@ struct HookInstallerTests {
     @Test func openCodePluginReflectsAnswerMode() async throws {
         let url = AgentProvider.openCode.hooksURL(home: home)
         let socket = home.appendingPathComponent(".agentnotch/agent.sock")
-        try await installer.install(.openCode, answering: false)
+        let legacy = "// Managed by Agent Notch.\nexport const AgentNotchPlugin = async () => ({})"
+        try writeSettings(.openCode, legacy)
+        #expect(try await installer.refresh(.openCode, answering: false))
         let passive = try Data(contentsOf: url)
         #expect(passive == OpenCodePluginTemplate.data(socketURL: socket, answering: false))
-        try await installer.install(.openCode, answering: true)
+        #expect(try await installer.refresh(.openCode, answering: true))
         let interactive = try Data(contentsOf: url)
         #expect(interactive != passive)
         #expect(interactive == OpenCodePluginTemplate.data(socketURL: socket, answering: true))
