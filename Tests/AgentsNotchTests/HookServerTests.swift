@@ -68,7 +68,8 @@ struct HookServerTests {
         }
     }
 
-    @Test @MainActor func overlappingPermissionsRejectStaleActionsAndReleaseOnStop() async throws {
+    @Test(arguments: ["Stop", "Interrupt"])
+    @MainActor func overlappingPermissionsRejectStaleActionsAndReleaseOnTurnEnd(_ end: String) async throws {
         let runtime = AppRuntime(socketURL: socket, answering: { true })
         try runtime.startServer()
         defer { runtime.stop(); cleanup() }
@@ -95,9 +96,13 @@ struct HookServerTests {
         let denial = try #require(try await second.value)
         #expect(String(decoding: denial, as: UTF8.self).contains(#""behavior":"deny""#))
         #expect(runtime.store.session(sessionID)?.pendingReply?.id == firstID)
-        _ = try await send("Stop").value
+        #expect(try await send(end).value == Data())
         #expect(try await first.value == Data())
-        #expect(runtime.store.session(sessionID)?.state == .completed)
+        let settled = try #require(runtime.store.session(sessionID))
+        #expect(settled.state == .completed)
+        #expect(runtime.store.attentionSessions.isEmpty)
+        #expect((runtime.store.collapsedSummary.finishedAnnouncement != nil) == (end == "Stop"))
+        #expect(Notifications.shouldNotifyCompletion(settled, threshold: 0) == (end == "Stop"))
     }
 
     @Test func heldConnectionReceivesTheAnswer() async throws {

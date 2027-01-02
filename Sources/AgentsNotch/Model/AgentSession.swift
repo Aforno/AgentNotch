@@ -28,8 +28,10 @@ struct AgentSession: Codable, Hashable, Identifiable, Sendable {
     var pendingReplies: [PendingReply] = []
     var officialTitle = false
     var isInternalHelper = false
-    /// Survives event eviction so a stale Stop cannot settle a newer turn.
+    /// Keep the current turn identifiable even after its submit leaves the timeline.
     var turnStartedAt: Date?
+    private var turnPromptId: String?
+    private(set) var endedByClaudeInterrupt = false
     var waitingSince: Date?
     var waitingDuration: TimeInterval = 0
 
@@ -43,7 +45,7 @@ struct AgentSession: Codable, Hashable, Identifiable, Sendable {
         case id, provider, task, activity, state, startedAt, updatedAt, completedAt
         case cwd, projectName, recentFiles, events, applicationURL, origin
         case parentSessionId, agentRole, plan, workflows, pendingReplies
-        case officialTitle, isInternalHelper, turnStartedAt, waitingSince, waitingDuration
+        case officialTitle, isInternalHelper, turnStartedAt, turnPromptId, endedByClaudeInterrupt, waitingSince, waitingDuration
     }
 
     init(event: AgentEvent) {
@@ -54,6 +56,7 @@ struct AgentSession: Codable, Hashable, Identifiable, Sendable {
         startedAt = event.timestamp
         updatedAt = event.timestamp
         turnStartedAt = event.hook == .userPromptSubmit ? event.timestamp : nil
+        turnPromptId = event.hook == .userPromptSubmit ? event.promptId : nil
         waitingSince = event.state == .waitingForUser ? event.timestamp : nil
         mergeContext(event)
         advance(with: event)
@@ -88,6 +91,8 @@ struct AgentSession: Codable, Hashable, Identifiable, Sendable {
         officialTitle = try container.decodeIfPresent(Bool.self, forKey: .officialTitle) ?? false
         isInternalHelper = try container.decodeIfPresent(Bool.self, forKey: .isInternalHelper) ?? false
         turnStartedAt = try container.decodeIfPresent(Date.self, forKey: .turnStartedAt)
+        turnPromptId = try container.decodeIfPresent(String.self, forKey: .turnPromptId)
+        endedByClaudeInterrupt = try container.decodeIfPresent(Bool.self, forKey: .endedByClaudeInterrupt) ?? false
         waitingSince = try container.decodeIfPresent(Date.self, forKey: .waitingSince)
         waitingDuration = try container.decodeIfPresent(TimeInterval.self, forKey: .waitingDuration) ?? 0
         refreshDisplayTitle()
@@ -117,6 +122,8 @@ struct AgentSession: Codable, Hashable, Identifiable, Sendable {
         try container.encode(officialTitle, forKey: .officialTitle)
         try container.encode(isInternalHelper, forKey: .isInternalHelper)
         try container.encodeIfPresent(turnStartedAt, forKey: .turnStartedAt)
+        try container.encodeIfPresent(turnPromptId, forKey: .turnPromptId)
+        if endedByClaudeInterrupt { try container.encode(true, forKey: .endedByClaudeInterrupt) }
         try container.encodeIfPresent(waitingSince, forKey: .waitingSince)
         try container.encode(waitingDuration, forKey: .waitingDuration)
     }
@@ -156,11 +163,13 @@ struct AgentSession: Codable, Hashable, Identifiable, Sendable {
     @discardableResult
     mutating func apply(_ event: AgentEvent) -> Bool {
         defer { record(event) }
+        if provider == .claudeCode, ignoresClaudeCallback(event) { return false }
         startedAt = min(startedAt, event.timestamp)
         // OpenCode also emits a prompt-less submit for busy signals and individual permission replies.
         if event.hook == .userPromptSubmit, event.timestamp > (turnStartedAt ?? .distantPast),
            provider != .openCode || event.task != nil || state.isTerminal {
             turnStartedAt = event.timestamp
+            turnPromptId = event.promptId
             retireEarlierRequests(before: event)
         }
         guard advances(to: event) else {
@@ -172,6 +181,20 @@ struct AgentSession: Codable, Hashable, Identifiable, Sendable {
         mergeContext(event)
         advance(with: event)
         return true
+    }
+
+    /// Claude can start the next prompt while Interrupt is still running. Neither the old
+    /// turn's callbacks nor a delayed submit for an interrupted prompt should change the new one.
+    private func ignoresClaudeCallback(_ event: AgentEvent) -> Bool {
+        if event.hook == .sessionStart { return false }
+        if event.hook == .userPromptSubmit {
+            guard let promptId = event.promptId else { return false }
+            if endedByClaudeInterrupt, promptId == turnPromptId { return true }
+            return events.contains { $0.hook == .stopCancelled && $0.promptId == promptId }
+        }
+        if state.isTerminal, event.hook == .stopCancelled || endedByClaudeInterrupt { return true }
+        guard let promptId = event.promptId, let turnPromptId, event.hook != .sessionEnd else { return false }
+        return promptId != turnPromptId
     }
 
     /// Tool activity can overtake a new turn's submit hook while an older permission is held.
@@ -253,6 +276,11 @@ struct AgentSession: Codable, Hashable, Identifiable, Sendable {
     }
 
     private mutating func advance(with event: AgentEvent) {
+        if provider == .claudeCode {
+            endedByClaudeInterrupt = event.hook == .stopCancelled && event.state == .completed
+            if endedByClaudeInterrupt { turnPromptId = event.promptId ?? turnPromptId }
+            if event.hook == .sessionStart { turnPromptId = nil }
+        }
         // Other tools may finish while a permission hook is still blocked.
         let keepsWait = state == .waitingForUser && !pendingReplies.isEmpty
             && event.state.isActive && event.pendingReply == nil

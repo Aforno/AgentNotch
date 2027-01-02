@@ -26,6 +26,8 @@ use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   requests you can answer.
 - Notification actions and keyboard shortcuts apply only to the request you
   saw. Ending a turn or its parent releases outstanding hooks immediately.
+- Cancelling a turn in Claude Code 2.1.335 or later clears pending approvals
+  and shows **Stopped** without a completion alert.
 - Reopening the app clears stale approval prompts. Closing a session preserves
   its result and finish time. Long-task alerts measure the current turn.
 - Activity Center shows matching subagents, respects collapsed search results,

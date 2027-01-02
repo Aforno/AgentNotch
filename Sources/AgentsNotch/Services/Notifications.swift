@@ -113,7 +113,7 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
     nonisolated static let longTaskThreshold: TimeInterval = 60
 
     nonisolated static func shouldNotifyCompletion(_ session: AgentSession, threshold: TimeInterval = longTaskThreshold) -> Bool {
-        guard !session.isSubagent, !session.isInternalHelper, session.state == .completed else { return false }
+        guard !session.isSubagent, !session.isInternalHelper, session.state == .completed, !session.endedByClaudeInterrupt else { return false }
         let endedAt = session.completedAt ?? session.updatedAt
         return endedAt.timeIntervalSince(session.turnStartedAt ?? session.startedAt) >= threshold
     }
