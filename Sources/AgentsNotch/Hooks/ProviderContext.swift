@@ -380,7 +380,7 @@ extension HookMapper {
                 payload.hookEventName = HookEventName.stopCancelled.rawValue; payload.reason = "max_turns"
             default: break
             }
-        case .cursor where payload.hook == .sessionStart:
+        case .grok where payload.hook == .sessionStart:
             let arguments = agentPID.flatMap(ProcessInfoReader.arguments)?.dropFirst() ?? []
             if arguments.contains(where: { $0 == "-p" || $0 == "--print" || $0.hasPrefix("--print=") }) { payload.source = "print" }
         default: break

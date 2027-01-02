@@ -71,14 +71,16 @@ Printed when the app has no decision to return (`HookRequest.passiveResponse`):
 
 | Provider | Stdout |
 | --- | --- |
-| Claude Code | *(empty)* |
+| Claude Code, Grok Build Agents Window (`cursor`) | *(empty)* |
 | Antigravity `Stop` | `{"decision":"stop"}\n` |
 | All others | `{}\n` |
 
 ## Sessions
 
 `HookMapper` maps payloads to `AgentEvent` values. Session IDs use
-`provider:nativeId` (with `:agentId` appended for subagents). `AgentSession.apply`
+`provider:nativeId` (with `:agentId` appended for subagents). Grok Build keeps
+the `cursor:` prefix for desktop sessions and `grok:` for terminal sessions to
+preserve existing history. `AgentSession.apply`
 folds events using provider timestamps when available. The app accepts hooks
 while loading history and replays them against the restored sessions.
 

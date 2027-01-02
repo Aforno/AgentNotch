@@ -334,7 +334,7 @@ struct StoreRuntimePerformanceTests {
         defer { if child.isRunning { child.terminate() } }
 
         let cursorOrigin = AgentOrigin(bundleIdentifier: "com.apple.Terminal", processIdentifier: child.processIdentifier, tty: "/dev/ttys001")
-        runtime.store.ingest(makeEvent("cursor:watched", .running, provider: .cursor, at: 100, origin: cursorOrigin))
+        runtime.store.ingest(makeEvent("cursor:watched", .running, provider: .grok, at: 100, origin: cursorOrigin))
         #expect(runtime.store.exitWatchedPIDs.contains(child.processIdentifier))
 
         child.terminate()

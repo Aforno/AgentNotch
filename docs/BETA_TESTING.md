@@ -17,7 +17,7 @@ commit in the release notes identify the build you tested.
    activity, open Activity Center (`⌘1`), and verify the session, repo, and
    state. Moving the pointer away should leave the notch collapsed.
 3. **Attention & answers**: Trigger a permission or question prompt and verify
-   the notch expands (Cursor has no native approval hook). Optionally enable
+   the notch expands (Grok Build desktop does not report native approval prompts). Optionally enable
    **Settings → Alerts & Privacy → Answer from the notch** for Codex, Claude
    Code, or OpenCode and answer from the notch or a notification.
 4. **Completion**: Finish the task, confirm it settles in Activity Center, and

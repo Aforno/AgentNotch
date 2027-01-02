@@ -15,7 +15,7 @@ When **Answer from the notch** is enabled:
   tools remain 5-second asynchronous observers.
 - **OpenCode** switches its `permission.ask` plugin bridge to wait for a
   decision and assign `output.status`.
-- **Grok**, **Gemini CLI**, **Antigravity**, and **Cursor** remain display-only.
+- **Grok Build**, **Gemini CLI**, and **Antigravity** remain display-only.
 
 If the app is unavailable or no decision arrives before timeout, the hook writes
 its passive response (see [PROTOCOL.md](PROTOCOL.md#passive-responses)) and the
@@ -36,22 +36,25 @@ table, and `HookMapper.map` is the single mapper.
   user interrupts. Codex has no `StopCancelled` or `StopFailure`.
 - **Claude Code**: Uses exec-form `command`/`args` and async empty-stdout
   handlers by default. Ignores `idle_prompt` (a delayed ping after `Stop`).
-- **Grok**: Appears on its first agent turn (ignoring lifecycle-only
-  `SessionStart` probes), strips `<user_query>` wrappers, resolves title and
-  subagent hierarchy from its session tree, and skips duplicate Claude/Cursor
-  compatibility hooks when the native Grok hook is installed. Settles turns on
-  `Stop`, `StopFailure`, `StopCancelled`, and `idle_prompt` (as a backstop that
-  never overwrites an observed terminal state). Retains `promptId` so a delayed
-  turn-end for an older prompt cannot settle a newer turn, while unseen prompt
-  IDs still settle.
-- **Cursor**: Exposes session, prompt, tool, failure, and completion hooks, but
-  has no passive hook for its native approval dialog. Interactive sessions
-  appear on their first prompt (`sessionStart` fires on CLI/composer open and
-  closing the terminal skips `sessionEnd`); headless `agent -p` (`--print`) runs
-  fire only `sessionStart`/`sessionEnd` and are detected via argv. Because
-  Cursor runs hooks through `$SHELL -c`, the app tracks the agent PID past that
-  wrapper and settles terminal-hosted sessions when the process exits. Unseen
-  `SessionEnd` events are dropped.
+- **Grok Build** has one integration for the [Agents Window](https://docs.grok.com/build/agents-window/hooks)
+  and [Terminal UI](https://docs.grok.com/build/features/hooks). Install writes
+  both hook files. On startup, Agent Notch detects its own hooks in either
+  file and adds any missing hooks to both. Custom hooks and existing
+  conversation IDs are preserved. Removing the integration disables both.
+  - The Terminal UI appears on its first agent turn (ignoring lifecycle-only
+    `SessionStart` probes), strips `<user_query>` wrappers, resolves title and
+    subagent hierarchy from its session tree, and skips duplicate Claude and desktop
+    compatibility hooks when the native terminal hook is installed. Settles turns on
+    `Stop`, `StopFailure`, `StopCancelled`, and `idle_prompt` (as a backstop that
+    never overwrites an observed terminal state). Retains `promptId` so a delayed
+    turn-end for an older prompt cannot settle a newer turn, while unseen prompt
+    IDs still settle.
+  - The Agents Window reports prompts, tools, subagents, failures, and
+    completion. It still uses the `.cursor` directory and the relay label
+    `cursor`. Interactive sessions appear on the first prompt. Headless
+    `agent -p` runs can appear at session start. Agent Notch tracks the agent
+    process past shell wrappers so closing a terminal can settle a session
+    even when no `sessionEnd` arrives.
 - **Gemini CLI**: `Before`/`After` lifecycle aliases map to standard protocol
   events. Its `Notification` hook only reports status.
 - **Antigravity**: Installs a named `agentnotch` hook in
@@ -88,10 +91,9 @@ new version directory rather than overwriting an older one.
 | --- | --- |
 | Codex | `~/.codex/hooks.json` |
 | Claude Code | `~/.claude/settings.json` |
-| Grok | `~/.grok/hooks/agentnotch.json` |
+| Grok Build | `~/.cursor/hooks.json` and `~/.grok/hooks/agentnotch.json` |
 | Gemini CLI | `~/.gemini/settings.json` |
 | Antigravity | `~/.gemini/config/hooks.json` |
-| Cursor | `~/.cursor/hooks.json` |
 | OpenCode | `~/.config/opencode/plugins/agentnotch.js` |
 
 Installers must only add or remove Agent Notch entries, preserve unrelated

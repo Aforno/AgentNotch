@@ -1,3 +1,4 @@
+import AgentsNotchCore
 import Foundation
 import Testing
 @testable import AgentsNotch
@@ -83,15 +84,103 @@ struct HookInstallerTests {
         #expect(interactive == OpenCodePluginTemplate.data(socketURL: socket, answering: true))
     }
 
+    @Test func grokBuildRefreshesLegacyDesktopHooksAndIgnoresDuplicateTerminalCallbacks() async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        let desktop = home.appendingPathComponent(".cursor/hooks.json")
+        try FileManager.default.createDirectory(at: desktop.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let legacy = #"{"version":1,"hooks":{"stop":[{"command":"say done"},{"command":"'\#(installer.relay.path)' '--provider' 'cursor'"}]}}"#
+        try Data(legacy.utf8).write(to: desktop)
+        #expect(try installer.isInstalled(.grok))
+        #expect(!HookInstaller.isGrokInstalled(home: home))
+        let callback = HookRequest(provider: "cursor", event: "stop", answer: false, parentPID: 0,
+                                   environment: ["GROK_HOOK_EVENT": "Stop"], payload: Data(#"{"session_id":"s"}"#.utf8))
+        #expect(HookMapper.intake(callback, home: home)?.events.first?.sessionId == "grok:s")
+
+        #expect(try await installer.refresh(.grok, answering: false))
+        #expect(installer.detectedProviders() == [.grok])
+        #expect(HookInstaller.isGrokInstalled(home: home))
+        #expect(HookMapper.intake(callback, home: home) == nil)
+        func desktopHooks() throws -> [String: [[String: Any]]] {
+            let root = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: desktop)) as? [String: Any])
+            #expect(root["version"] as? Int == 1)
+            return try #require(root["hooks"] as? [String: [[String: Any]]])
+        }
+        let hooks = try desktopHooks()
+        #expect(hooks["stop"]?.count == 2)
+        #expect(hooks["subagentStart"]?.first?["command"] as? String == "'\(installer.relay.path)' '--provider' 'cursor'")
+        try await installer.uninstall(.grok)
+        #expect(try !installer.isInstalled(.grok))
+        #expect(try await installer.refresh(.grok, answering: false) == false)
+        #expect(try desktopHooks()["stop"]?.compactMap { $0["command"] as? String } == ["say done"])
+    }
+
+    @Test @MainActor func startupMigratesTerminalOnlyGrokOnceAndKeepsDesktopHooks() async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        let terminal = AgentProvider.grok.hooksURL(home: home)
+        try writeSettings(.grok, #"{"hooks":{"Stop":[{"hooks":[{"command":"'\#(installer.relay.path)' '--provider' 'grok'"}]}]}}"#)
+        let desktop = home.appendingPathComponent(".cursor/hooks.json")
+        try FileManager.default.createDirectory(at: desktop.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(#"{"version":1,"hooks":{"stop":[{"command":"say done"}]}}"#.utf8).write(to: desktop)
+
+        let integrations = Integrations(installer: installer)
+        await integrations.refreshAll(answering: false)
+        #expect(integrations.status(of: .grok) == .awaitingEvent)
+        let root = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: desktop)) as? [String: Any])
+        let hooks = try #require(root["hooks"] as? [String: [[String: Any]]])
+        #expect(hooks["stop"]?.compactMap { $0["command"] as? String } == [
+            "say done", "'\(installer.relay.path)' '--provider' 'cursor'",
+        ])
+
+        let stamp = Date(timeIntervalSince1970: 1_000)
+        for url in [terminal, desktop] {
+            try FileManager.default.setAttributes([.modificationDate: stamp], ofItemAtPath: url.path)
+        }
+        await integrations.refreshAll(answering: false)
+        for url in [terminal, desktop] {
+            #expect(try FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date == stamp)
+        }
+    }
+
+    @Test(arguments: [".cursor/hooks.json", ".grok/hooks/agentnotch.json"])
+    func grokRemovalCleansHealthyFileAndReportsBrokenSibling(brokenPath: String) async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        try await installer.install(.grok, answering: false)
+        let broken = home.appendingPathComponent(brokenPath)
+        let healthySpec = try #require(AgentProvider.grok.hookSpecs.first { $0.path != brokenPath })
+        let healthy = home.appendingPathComponent(healthySpec.path)
+        let original = try Data(contentsOf: broken)
+        let malformed = Data("{".utf8)
+        try malformed.write(to: broken)
+
+        await #expect(throws: HookInstaller.Failure.self) { try await installer.uninstall(.grok) }
+        #expect(try Data(contentsOf: broken) == malformed)
+        let root = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: healthy)) as? [String: Any])
+        #expect((root["hooks"] as? [String: Any])?.isEmpty == true)
+
+        try original.write(to: broken)
+        try await installer.uninstall(.grok)
+        #expect(try !installer.isInstalled(.grok))
+    }
+
+    @Test func malformedDesktopHooksPreventPartialGrokBuildInstall() async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        let desktop = home.appendingPathComponent(".cursor/hooks.json")
+        try FileManager.default.createDirectory(at: desktop.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("{".utf8).write(to: desktop)
+        await #expect(throws: HookInstaller.Failure.self) { try await installer.install(.grok, answering: false) }
+        #expect(!FileManager.default.fileExists(atPath: AgentProvider.grok.hooksURL(home: home).path))
+    }
+
     @Test func refreshLeavesUninstalledProvidersAlone() async throws {
-        #expect(try await installer.refresh(.cursor, answering: false) == false)
-        #expect(!FileManager.default.fileExists(atPath: AgentProvider.cursor.hooksURL(home: home).path))
+        #expect(try await installer.refresh(.grok, answering: false) == false)
+        #expect(!FileManager.default.fileExists(atPath: AgentProvider.grok.hooksURL(home: home).path))
+        #expect(!FileManager.default.fileExists(atPath: home.appendingPathComponent(".cursor/hooks.json").path))
     }
 
     @Test func detectedProvidersMatchExistingConfigDirectories() throws {
         try FileManager.default.createDirectory(at: home.appendingPathComponent(".claude"), withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: home.appendingPathComponent(".cursor"), withIntermediateDirectories: true)
-        #expect(installer.detectedProviders() == [.claudeCode, .cursor])
+        #expect(installer.detectedProviders() == [.claudeCode, .grok])
     }
 
     @Test func relaySelfTestReportsMissingExecutable() {
@@ -140,10 +229,10 @@ struct HookInstallerTests {
     }
 
     @Test func concurrentSettingsEditSurvivesReplacementAndRemoval() throws {
-        let url = AgentProvider.cursor.hooksURL(home: home)
+        let url = AgentProvider.grok.hooksURL(home: home)
         let original = Data("{}".utf8)
         let edited = #"{"version":1,"hooks":{}}"#
-        try writeSettings(.cursor, edited)
+        try writeSettings(.grok, edited)
         for replacement: Data? in [Data("new settings".utf8), nil] {
             #expect(throws: HookInstaller.Failure.self) { try HookInstaller.replace(at: url, original: original, updated: replacement) }
             #expect(try Data(contentsOf: url) == Data(edited.utf8))
@@ -151,12 +240,12 @@ struct HookInstallerTests {
     }
 
     @Test func unreadableSettingsCannotBeReplacedInAWritableDirectory() async throws {
-        let url = AgentProvider.cursor.hooksURL(home: home)
+        let url = AgentProvider.grok.hooksURL(home: home)
         let original = #"{"custom":"keep"}"#
-        try writeSettings(.cursor, original)
+        try writeSettings(.grok, original)
         try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: url.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path) }
-        await #expect(throws: (any Error).self) { try await installer.install(.cursor, answering: false) }
+        await #expect(throws: (any Error).self) { try await installer.install(.grok, answering: false) }
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         #expect(try Data(contentsOf: url) == Data(original.utf8))
     }

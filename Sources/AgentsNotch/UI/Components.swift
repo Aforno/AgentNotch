@@ -198,7 +198,6 @@ struct ProviderIcon: View {
         case .openCode: ("ProviderOpenCode", "opencode.svg", true)
         case .geminiCLI: ("ProviderGemini", "gemini.svg", false)
         case .antigravity: ("ProviderAntigravity", "antigravity.svg", true)
-        case .cursor: ("ProviderCursor", "cursor.svg", true)
         }
         let bundle = Bundle.main.url(forResource: "AgentsNotch_AgentsNotch", withExtension: "bundle")
             .flatMap(Bundle.init(url:)) ?? Bundle.module

@@ -7,8 +7,8 @@ icon or menu-bar extra.
 
 Pre-1.0 public beta. The UI and provider hook mappings may still change.
 
-Supported providers: Codex, Claude Code, Grok, Gemini CLI, Antigravity,
-OpenCode, and Cursor.
+Supported providers: Codex, Claude Code, Grok Build, Gemini CLI, Antigravity,
+and OpenCode.
 
 ## Install
 
@@ -61,19 +61,17 @@ socket at `~/.agentnotch/agent.sock` (`0700` dir, `0600` socket).
 | --- | --- | --- |
 | Codex | `~/.codex/hooks.json` | [Codex hooks](https://learn.chatgpt.com/docs/hooks) · [Config](https://learn.chatgpt.com/docs/config-file/config-reference) |
 | Claude Code | `~/.claude/settings.json` | [Claude Code hooks](https://code.claude.com/docs/en/hooks) |
-| Grok | `~/.grok/hooks/agentnotch.json` | [Grok hooks](https://docs.x.ai/build/features/hooks) |
+| Grok Build | `~/.cursor/hooks.json` and `~/.grok/hooks/agentnotch.json` | [Agents Window](https://docs.grok.com/build/agents-window/hooks) · [Terminal UI](https://docs.grok.com/build/features/hooks) |
 | Gemini CLI | `~/.gemini/settings.json` | [Gemini CLI hooks](https://geminicli.com/docs/hooks/reference/) |
 | Antigravity | `~/.gemini/config/hooks.json` | [Antigravity hooks](https://antigravity.google/docs/hooks) |
-| Cursor | `~/.cursor/hooks.json` | [Cursor hooks](https://cursor.com/docs/hooks) |
 | OpenCode | `~/.config/opencode/plugins/agentnotch.js` | [OpenCode plugins](https://opencode.ai/docs/plugins/) |
 
 By default, every hook is a passive observer: it never blocks tools, injects
 context, or returns decisions. Turning on **Settings → Alerts & Privacy → Answer
 from the notch** lets Codex, Claude Code, and OpenCode hooks wait for a decision
 from the notch, Activity Center, or a macOS notification. If no answer arrives
-(or the app is closed), the hook falls back to the provider's own prompt. Grok,
-Gemini CLI, Antigravity, and Cursor remain display-only, and Cursor does not
-expose a hook for its native approval dialog.
+(or the app is closed), the hook falls back to the provider's own prompt. Grok Build,
+Gemini CLI, and Antigravity remain display-only.
 
 See [docs/PROVIDER_HOOKS.md](docs/PROVIDER_HOOKS.md) for per-provider behavior
 and quirks, and [docs/PROTOCOL.md](docs/PROTOCOL.md) for the local relay wire

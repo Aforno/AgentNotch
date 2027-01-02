@@ -69,6 +69,7 @@ struct ActivityCenterView: View {
             Text("Active and waiting sessions are kept.")
         }
         .onAppear {
+            if providerFilter == "cursor" { providerFilter = AgentProvider.grok.rawValue }
             searchFocused = searchOnOpen
             revealRequested()
         }

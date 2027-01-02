@@ -38,19 +38,19 @@ struct IntegrationList: View {
             }
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
-            if !status.isInstalled {
-                Button(status == .notInstalled ? "Install" : "Retry") {
-                    Task { await integrations.install(provider, answering: answering) }
-                }
-                .buttonStyle(.pill)
-            } else {
-                HStack(spacing: 8) {
+            HStack(spacing: 8) {
+                if status.isInstalled {
                     Button("Test") { Task { await integrations.test(provider) } }
                         .buttonStyle(.pill)
-                    if allowsRemove {
-                        Button("Remove", role: .destructive) { Task { await integrations.uninstall(provider) } }
-                            .buttonStyle(.destructive)
+                } else {
+                    Button(status == .notInstalled ? "Install" : "Retry Install") {
+                        Task { await integrations.install(provider, answering: answering) }
                     }
+                    .buttonStyle(.pill)
+                }
+                if allowsRemove, status != .notInstalled {
+                    Button("Remove", role: .destructive) { Task { await integrations.uninstall(provider) } }
+                        .buttonStyle(.destructive)
                 }
             }
         }

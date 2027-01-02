@@ -200,8 +200,8 @@ final class SessionStore {
         if changed { commit() }
     }
 
-    /// Cursor skips its end hooks when the terminal closes, so terminal-hosted
-    /// Cursor sessions settle when the recorded agent process exits.
+    /// Grok Build can skip end hooks when the terminal closes, so terminal-hosted
+    /// sessions settle when the recorded agent process exits.
     func completeExitedSessions(exitedPID: Int32? = nil) {
         guard !cachedExitWatchedPIDs.isEmpty else { return }
         let now = Date()
@@ -378,7 +378,7 @@ final class SessionStore {
     }
 
     nonisolated private static func isExitWatched(_ session: AgentSession) -> Bool {
-        session.isActive && session.provider == .cursor
+        session.isActive && session.provider == .grok
             && session.origin?.processIdentifier != nil && session.origin?.tty != nil
     }
 

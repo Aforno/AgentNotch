@@ -8,7 +8,20 @@ enum AgentProvider: String, Codable, CaseIterable, Identifiable, Sendable {
     case geminiCLI = "gemini-cli"
     case antigravity
     case openCode = "opencode"
-    case cursor
+
+    /// Older desktop sessions and their embedded events used a separate provider.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let name = try container.decode(String.self)
+        guard let provider = Self(hookName: name) else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unknown provider \(name)")
+        }
+        self = provider
+    }
+
+    init?(hookName: String) {
+        self.init(rawValue: hookName == "cursor" ? "grok" : hookName)
+    }
 
     var id: String { rawValue }
 
@@ -16,11 +29,10 @@ enum AgentProvider: String, Codable, CaseIterable, Identifiable, Sendable {
         switch self {
         case .codex: "Codex"
         case .claudeCode: "Claude"
-        case .grok: "Grok"
+        case .grok: "Grok Build"
         case .geminiCLI: "Gemini"
         case .antigravity: "Antigravity"
         case .openCode: "OpenCode"
-        case .cursor: "Cursor"
         }
     }
 

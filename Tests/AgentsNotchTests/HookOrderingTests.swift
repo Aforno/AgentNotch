@@ -73,7 +73,10 @@ struct HookOrderingTests {
         try #require(HookSocket.writeAll(frame, to: peer))
         try await next(from: registered)
         close(peer)
-        let claimed = server.submitAnswer(id, with: Data("allow".utf8)) { delivery.yield($0) }
+        // A short write can fit in the socket buffer before the disconnect reaches
+        // the server. Require a full-size reply so a partial write cannot count as delivery.
+        let reply = Data(repeating: 0x20, count: 1_048_576)
+        let claimed = server.submitAnswer(id, with: reply) { delivery.yield($0) }
         #expect(claimed)
         finishPublish.signal()
         #expect(try await next(from: result) == false)
