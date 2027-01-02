@@ -43,12 +43,14 @@ enum HookMapper {
         let origin = precomputedOrigin ?? ProcessInfoReader.origin(parentPID: request.parentPID, environment: request.environment)
         normalize(&payload, provider: provider, agentPID: origin?.processIdentifier)
         warmProjectIdentity(for: payload.cwd)
-        let context = ProviderContext.resolve(payload, provider: provider, home: home)
+        // Keep the desktop ID namespace so saved conversations resume in place.
+        let desktop = request.provider?.lowercased() == "cursor" && request.environment["GROK_HOOK_EVENT"] == nil
+        let context = desktop ? ProviderContext() : ProviderContext.resolve(payload, provider: provider, home: home)
         payload.parentSessionId = context.parentSessionId ?? payload.parentSessionId
         payload.description = context.agentRole ?? payload.description
 
         var events: [AgentEvent] = []
-        if var event = map(payload, provider: provider, requiresApproval: context.requiresApproval) {
+        if var event = map(payload, provider: provider, requiresApproval: context.requiresApproval, desktop: desktop) {
             event.origin = origin
             event.applicationURL = request.environment["AGENTS_NOTCH_APPLICATION_URL"].flatMap(URL.init(string:))
                 .flatMap { provider.allowsSessionURL($0) ? $0 : nil }
@@ -79,24 +81,25 @@ enum HookMapper {
     /// native Grok hooks installed those are duplicates; otherwise they are Grok's.
     /// Legacy Codex hook commands omit `--provider`.
     private static func provider(for request: HookRequest, home: URL) -> AgentProvider? {
-        let named = request.provider.map { AgentProvider(rawValue: $0.lowercased()) } ?? .codex
+        let named = request.provider.map { AgentProvider(hookName: $0.lowercased()) } ?? .codex
         guard request.environment["GROK_HOOK_EVENT"] != nil else { return named }
         if request.provider == nil { return .grok }
-        guard named == .claudeCode || named == .cursor else { return named }
+        guard named == .claudeCode || request.provider?.lowercased() == "cursor" else { return named }
         return HookInstaller.isGrokInstalled(home: home) ? nil : .grok
     }
 
     // MARK: Events
 
-    static func map(_ payload: HookPayload, provider: AgentProvider, requiresApproval: Bool = true) -> AgentEvent? {
+    static func map(_ payload: HookPayload, provider: AgentProvider, requiresApproval: Bool = true, desktop: Bool = false) -> AgentEvent? {
         let native = payload.agentId.map { "\(payload.sessionId):\($0)" } ?? payload.sessionId
         let parent = payload.parentSessionId ?? (payload.agentId == nil ? nil : payload.sessionId)
         let timestamp = payload.timestamp ?? Date()
+        func sessionID(_ id: String) -> String { desktop ? "cursor:\(id)" : provider.sessionID(id) }
         func event(_ state: AgentState, _ activity: String, task: String? = nil) -> AgentEvent {
             AgentEvent(
-                sessionId: provider.sessionID(native), provider: provider, hook: payload.hook, state: state,
+                sessionId: sessionID(native), provider: provider, hook: payload.hook, state: state,
                 activity: activity, timestamp: timestamp, task: task, cwd: payload.cwd, tool: payload.toolName,
-                toolCallID: payload.toolCallID, promptId: payload.promptId, parentSessionId: parent.map(provider.sessionID),
+                toolCallID: payload.toolCallID, promptId: payload.promptId, parentSessionId: parent.map(sessionID),
                 agentRole: payload.description ?? payload.agentType
             )
         }
@@ -110,10 +113,8 @@ enum HookMapper {
             return nil
         case .sessionStart:
             let starts = switch provider {
-            // Grok fires SessionStart for `grok --version`; interactive Cursor
-            // starts are idle composers. Headless Cursor runs have no other signal.
-            case .grok: false
-            case .cursor: payload.source == "print"
+            // Ignore version probes and idle composers, but show headless runs.
+            case .grok: payload.source == "print"
             default: !["resume", "compact", "compaction"].contains(normalized(payload.source))
             }
             let name = ProjectIdentity.name(of: payload.cwd) ?? "\(provider.displayName) session"

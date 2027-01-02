@@ -8,6 +8,9 @@ use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Grok and Cursor now appear together as Grok Build. Existing installations
+  automatically gain both Agents Window and Terminal UI hooks on startup.
+  Sessions and custom hooks are preserved.
 - Passive hooks return sooner, and OpenCode sends events directly to Agent
   Notch. The notch uses less animation and pointer tracking when idle.
 - Activity Center caches search results. Session history moves to a local

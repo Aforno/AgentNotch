@@ -111,8 +111,8 @@ enum JSONValue: Codable, Hashable, Sendable {
     func string(_ keys: String...) -> String? { keys.lazy.compactMap { self[$0]?.string }.first }
 }
 
-/// Vendor hook JSON. Grok and Antigravity use camelCase; Codex, Claude, Gemini,
-/// and Cursor use snake_case; each field lists its aliases in priority order.
+/// Vendor hook JSON. Grok Build Terminal UI and Antigravity use camelCase; Codex, Claude, Gemini,
+/// and Grok Build desktop use snake_case; each field lists its aliases in priority order.
 struct HookPayload: Sendable {
     var sessionId: String
     var cwd: String?
@@ -355,7 +355,7 @@ extension HookMapper {
         guard request.answer, request.event != HookRequest.probeEvent else { return false }
         let named = request.provider.map { AgentProvider(rawValue: $0.lowercased()) } ?? .codex
         if request.environment["GROK_HOOK_EVENT"] != nil,
-           request.provider == nil || named == .claudeCode || named == .cursor { return false }
+           request.provider == nil || named == .claudeCode { return false }
         guard let provider = named, provider.canAnswer else { return false }
         let peek = HookPayload.peekEventAndTool(in: request.payload)
         let eventName = peek.event?.nonEmpty ?? request.event?.nonEmpty ?? ""

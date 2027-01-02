@@ -52,7 +52,7 @@ struct HookMapperTests {
         #expect(unknown.problem == .unknownEvent && unknown.summary == "Unknown event PreCompact")
         let numeric = try #require(report(#"{"hook_event_name":"Stop","session_id":42}"#))
         #expect(numeric.problem == .unreadablePayload && numeric.summary == "Couldn't read a Stop payload")
-        #expect(try #require(report("not json", provider: "cursor")).provider == .cursor)
+        #expect(try #require(report("not json", provider: "cursor")).provider == .grok)
         #expect(report(#"{"hook_event_name":"Stop"}"#, provider: "nope") == nil)
     }
 
@@ -76,7 +76,7 @@ struct HookMapperTests {
 
     @Test func everyInstalledEventIsOneTheMapperKnows() {
         for provider in AgentProvider.allCases {
-            for event in provider.hooks.events {
+            for event in provider.hookSpecs.flatMap(\.events) {
                 #expect(HookEventName(alias: event) != nil, "\(provider.displayName) installs \(event)")
             }
         }
@@ -226,6 +226,19 @@ struct HookMapperTests {
             #expect(session.applicationURL?.absoluteString == (allowed ? link : nil))
             if allowed { #expect(OpenDestination.all(for: session).first == .session(try #require(URL(string: link)))) }
         }
+    }
+
+    @Test func grokBuildResumesSavedCursorConversations() throws {
+        let prompt = #"{"hook_event_name":"beforeSubmitPrompt","conversation_id":"desktop","prompt":"Review changes"}"#
+        let event = try #require(intake(prompt, provider: "cursor")?.events.first)
+        #expect(event.provider == .grok)
+        #expect(event.sessionId == "cursor:desktop")
+        let encoded = try JSONEncoder().encode(AgentSession(event: event))
+        let legacy = String(decoding: encoded, as: UTF8.self).replacingOccurrences(of: #""grok""#, with: #""cursor""#)
+        let saved = try JSONDecoder().decode(AgentSession.self, from: Data(legacy.utf8))
+        #expect(saved.provider == .grok)
+        #expect(saved.events.first?.provider == .grok)
+        #expect(saved.id == event.sessionId)
     }
 
     @Test func grokReadsWorkflowOnRestoreAndLeavesANewPromptActive() throws {

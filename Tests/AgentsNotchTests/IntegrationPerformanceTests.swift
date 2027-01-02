@@ -147,14 +147,14 @@ struct IntegrationPerformanceTests {
         #expect(try Data(contentsOf: installer.relay) == Data("#!/bin/sh\necho v2\n".utf8))
         #expect(integrations.status(of: .codex) == .awaitingEvent)
         #expect(integrations.status(of: .claudeCode) == .awaitingEvent)
-        #expect(integrations.status(of: .cursor) == .notInstalled)
+        #expect(integrations.status(of: .grok) == .notInstalled)
 
         // When bundled relay is missing, refreshAll fails installed providers and leaves others .notInstalled.
         let broken = Integrations(installer: HookInstaller(home: home, bundledRelay: nil))
         await broken.refreshAll(answering: true)
         if case .failed = broken.status(of: .codex) {} else { Issue.record("Expected .failed for installed codex") }
         if case .failed = broken.status(of: .claudeCode) {} else { Issue.record("Expected .failed for installed claudeCode") }
-        #expect(broken.status(of: .cursor) == .notInstalled)
+        #expect(broken.status(of: .grok) == .notInstalled)
     }
 
     @Test @MainActor func collapsedNotchSnapshotSkipsToolInvalidationsAndTracksRealTransitions() async throws {

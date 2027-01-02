@@ -133,7 +133,7 @@ static bool has_flag(int argc, char **argv, const char *flag) {
 }
 
 static void passive_response(const char *provider, const char *event, const char **out_ptr, size_t *out_len) {
-    if (provider && strcmp(provider, "claude-code") == 0) {
+    if (provider && (strcmp(provider, "claude-code") == 0 || strcmp(provider, "cursor") == 0)) {
         *out_ptr = "";
         *out_len = 0;
     } else if (provider && strcmp(provider, "antigravity") == 0 && event && strcasecmp(event, "stop") == 0) {
@@ -366,7 +366,7 @@ int main(int argc, char **argv) {
                 memcpy(prefix + 5, &plen, 4);
 
                 if (write_frame(fd, prefix, &header, &payload) && read_response(fd, &reply)) {
-                    if (reply.len > 0 || (provider && strcmp(provider, "claude-code") == 0)) {
+                    if (reply.len > 0 || fallback_len == 0) {
                         use_reply = true;
                     }
                 }

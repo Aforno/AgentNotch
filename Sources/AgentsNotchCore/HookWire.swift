@@ -44,11 +44,11 @@ public struct HookRequest: Codable, Sendable {
     public static let probeEvent = "AgentNotchRelayTest"
     public static let probeResponse = Data("{\"agentNotch\":\"ok\"}\n".utf8)
 
-    /// Stdout for a hook the app did not answer. Claude wants silence, Antigravity
+    /// Stdout for a hook the app did not answer. Claude and Grok Build desktop use silence. Antigravity
     /// Stop needs an explicit decision, everyone else accepts an empty object.
     public static func passiveResponse(provider: String?, event: String?) -> Data {
         switch (provider, event?.lowercased()) {
-        case ("claude-code", _): Data()
+        case ("claude-code", _), ("cursor", _): Data()
         case ("antigravity", "stop"): Data("{\"decision\":\"stop\"}\n".utf8)
         default: Data("{}\n".utf8)
         }

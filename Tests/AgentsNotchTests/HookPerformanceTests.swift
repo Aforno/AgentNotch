@@ -103,6 +103,9 @@ struct HookPerformanceTests {
 
         let claudeOffline = try runProcess(relayBinary.path, arguments: ["--provider", "claude-code", "--socket", sock.path])
         #expect(claudeOffline.status == 0 && claudeOffline.stdout.isEmpty)
+        let desktop = try runProcess(relayBinary.path, arguments: ["--provider", "cursor", "--socket", sock.path])
+        #expect(desktop.status == 0 && desktop.stdout.isEmpty)
+        #expect(HookRequest.passiveResponse(provider: "cursor", event: "preToolUse") == desktop.stdout)
         let agOffline = try runProcess(
             relayBinary.path, arguments: ["--provider", "antigravity", "--event", "Stop", "--socket", sock.path]
         )

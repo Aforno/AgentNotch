@@ -173,11 +173,10 @@ extension AgentProvider {
         let domains: [String] = switch self {
         case .codex: ["chatgpt.com"]
         case .claudeCode: ["claude.ai"]
-        case .grok: ["grok.com", "x.com"]
+        case .grok: ["grok.com", "x.com", "cursor.com"]
         case .geminiCLI: ["gemini.google.com"]
         case .antigravity: ["antigravity.google"]
         case .openCode: ["opencode.ai"]
-        case .cursor: ["cursor.com"]
         }
         return domains.contains { host == $0 || host.hasSuffix("." + $0) }
     }
