@@ -7,8 +7,8 @@ icon or menu-bar extra.
 
 Pre-1.0 public beta. The UI and provider hook mappings may still change.
 
-Supported providers: Codex, Claude Code, Grok Build, Gemini CLI, Antigravity,
-and OpenCode.
+Agent Notch supports Codex, Claude Code, Grok Build, Antigravity, and OpenCode.
+Gemini CLI remains available as a legacy integration.
 
 ## Install
 
@@ -62,8 +62,8 @@ socket at `~/.agentnotch/agent.sock` (`0700` dir, `0600` socket).
 | Codex | `~/.codex/hooks.json` | [Codex hooks](https://learn.chatgpt.com/docs/hooks) · [Config](https://learn.chatgpt.com/docs/config-file/config-reference) |
 | Claude Code | `~/.claude/settings.json` | [Claude Code hooks](https://code.claude.com/docs/en/hooks) |
 | Grok Build | `~/.cursor/hooks.json` and `~/.grok/hooks/agentnotch.json` | [Agents Window](https://docs.grok.com/build/agents-window/hooks) · [Terminal UI](https://docs.grok.com/build/features/hooks) |
-| Gemini CLI | `~/.gemini/settings.json` | [Gemini CLI hooks](https://geminicli.com/docs/hooks/reference/) |
-| Antigravity | `~/.gemini/config/hooks.json` | [Antigravity hooks](https://antigravity.google/docs/hooks) |
+| Antigravity | `~/.gemini/config/hooks.json` | [Antigravity hooks](https://antigravity.google/docs/hooks/) |
+| Gemini CLI (legacy) | `~/.gemini/settings.json` | [Gemini CLI hooks](https://geminicli.com/docs/hooks/reference/) |
 | OpenCode | `~/.config/opencode/plugins/agentnotch.js` | [OpenCode plugins](https://opencode.ai/docs/plugins/) |
 
 By default, every hook is a passive observer: it never blocks tools, injects
@@ -71,7 +71,12 @@ context, or returns decisions. Turning on **Settings → Alerts & Privacy → An
 from the notch** lets Codex, Claude Code, and OpenCode hooks wait for a decision
 from the notch, Activity Center, or a macOS notification. If no answer arrives
 (or the app is closed), the hook falls back to the provider's own prompt. Grok Build,
-Gemini CLI, and Antigravity remain display-only.
+Antigravity, and Gemini CLI remain display-only.
+
+If you're [moving from Gemini CLI](https://antigravity.google/docs/cli/gcli-migration/),
+install **Antigravity** in Integrations and restart the Antigravity app or CLI.
+Your Gemini CLI hooks and session history stay in place. You can remove the
+legacy integration separately.
 
 See [docs/PROVIDER_HOOKS.md](docs/PROVIDER_HOOKS.md) for per-provider behavior
 and quirks, and [docs/PROTOCOL.md](docs/PROTOCOL.md) for the local relay wire

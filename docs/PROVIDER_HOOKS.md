@@ -55,15 +55,22 @@ table, and `HookMapper.map` is the single mapper.
     `agent -p` runs can appear at session start. Agent Notch tracks the agent
     process past shell wrappers so closing a terminal can settle a session
     even when no `sessionEnd` arrives.
-- **Gemini CLI**: `Before`/`After` lifecycle aliases map to standard protocol
-  events. Its `Notification` hook only reports status.
-- **Antigravity**: Installs a named `agentnotch` hook in
-  `~/.gemini/config/hooks.json`. Payloads are camelCase (`conversationId`,
-  `workspacePaths`, nested `toolCall`) and omit the event name, so the command
-  passes `--event`. `PreInvocation` 0 maps to `SessionStart`. `PostToolUse`
-  matchers use `.*` (`*` is invalid regex). Do not install `PreToolUse` (it
-  requires `allow`/`deny`/`ask` and treats `{}` as deny). `Stop` writes
-  `{"decision":"stop"}` so the turn can end.
+- **Antigravity** uses a named `agentnotch` entry in the app and CLI's shared
+  [hooks file](https://antigravity.google/docs/hooks/). Setup detects the
+  `config`, `antigravity`, or `antigravity-cli` directory under `~/.gemini`.
+  - `SessionStart` opens the conversation. The first `PreInvocation` starts
+    the turn and supplies its title from `lastUserInput`. Further model calls
+    show thinking without restarting the timer. The relay passes `--event`
+    for older payloads that omit `hookEventName` and for offline replies.
+  - `PostToolUse` observes all tools with the `.*` matcher. Successful
+    `write_file` and `edit_file` calls use `toolCall.args.Path`. Older
+    `write_to_file` and `replace_file_content` calls still work. Agent Notch
+    skips the `PreToolUse` permission gate and replies to `Stop` with
+    `{"decision":"stop"}`.
+- **Gemini CLI (legacy)** stays independent during Google's
+  [transition to Antigravity](https://antigravity.google/docs/cli/gcli-migration/).
+  Setup looks for `~/.gemini/settings.json`. Existing `gemini-cli:` session IDs,
+  `Before`/`After` lifecycle hooks, and status notifications continue to work.
 - **OpenCode**: The generated plugin writes hook frames directly to the Unix
   socket. It orders writes per session and lets later events through while a
   permission request waits for an answer. Unserializable metadata leaves the
@@ -92,8 +99,8 @@ new version directory rather than overwriting an older one.
 | Codex | `~/.codex/hooks.json` |
 | Claude Code | `~/.claude/settings.json` |
 | Grok Build | `~/.cursor/hooks.json` and `~/.grok/hooks/agentnotch.json` |
-| Gemini CLI | `~/.gemini/settings.json` |
 | Antigravity | `~/.gemini/config/hooks.json` |
+| Gemini CLI (legacy) | `~/.gemini/settings.json` |
 | OpenCode | `~/.config/opencode/plugins/agentnotch.js` |
 
 Installers must only add or remove Agent Notch entries, preserve unrelated

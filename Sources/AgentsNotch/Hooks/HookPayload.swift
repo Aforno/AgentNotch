@@ -6,6 +6,7 @@ import Foundation
 enum HookEventName: String, Codable, Sendable {
     case sessionStart = "SessionStart"
     case userPromptSubmit = "UserPromptSubmit"
+    case preInvocation = "PreInvocation"
     case preToolUse = "PreToolUse"
     case postToolUse = "PostToolUse"
     case postToolUseFailure = "PostToolUseFailure"
@@ -26,7 +27,7 @@ enum HookEventName: String, Codable, Sendable {
         let key = alias.replacingOccurrences(of: "_", with: "").replacingOccurrences(of: "-", with: "").lowercased()
         let aliases: [String: Self] = [
             "beforesubmitprompt": .userPromptSubmit, "beforeagent": .userPromptSubmit,
-            "preinvocation": .userPromptSubmit, "beforetool": .preToolUse, "aftertool": .postToolUse,
+            "beforetool": .preToolUse, "aftertool": .postToolUse,
             "afteragent": .stop, "interrupt": .stopCancelled, "subagentend": .subagentStop,
         ]
         guard let name = aliases[key] ?? Self.allNames[key] else { return nil }
@@ -36,7 +37,7 @@ enum HookEventName: String, Codable, Sendable {
     var isTurnEnd: Bool { self == .stop || self == .stopFailure || self == .stopCancelled }
 
     private static let allNames: [String: Self] = Dictionary(uniqueKeysWithValues: [
-        Self.sessionStart, .userPromptSubmit, .preToolUse, .postToolUse, .postToolUseFailure,
+        Self.sessionStart, .userPromptSubmit, .preInvocation, .preToolUse, .postToolUse, .postToolUseFailure,
         .permissionRequest, .permissionDenied, .elicitation, .elicitationResult, .notification,
         .stop, .stopFailure, .stopCancelled, .sessionEnd, .subagentStart, .subagentStop,
     ].map { ($0.rawValue.lowercased(), $0) })
@@ -144,7 +145,7 @@ struct HookPayload: Sendable {
 
     /// Keys inspected on ordinary tool calls; skips converting huge `content`/`edits` blobs into `JSONValue`.
     private static let knownToolInputKeys: [String] = [
-        "file_path", "filePath", "path", "command", "CommandLine", "command_line",
+        "file_path", "filePath", "path", "Path", "command", "CommandLine", "command_line",
         "TargetFile", "target_file", "AbsolutePath", "absolute_path", "Reason", "reason",
         "plan", "allowedPrompts", "questions", "workflow_id", "id", "objective", "status",
         "title", "explanation",
@@ -176,13 +177,14 @@ struct HookPayload: Sendable {
             turnId: firstString(in: root, "turnId", "turn_id"),
             promptId: firstString(in: root, "promptId"),
             approvalsReviewer: firstString(in: root, "approvalsReviewer", "approvals_reviewer"),
-            prompt: firstString(in: root, "prompt"), source: firstString(in: root, "source"),
+            prompt: firstString(in: root, "prompt", "lastUserInput"), source: firstString(in: root, "source"),
             reason: firstString(in: root, "reason", "status", "terminationReason"),
-            toolCallID: firstString(in: root, "toolUseId", "toolCallId", "tool_use_id", "tool_call_id")?.nonEmpty,
+            toolCallID: firstString(in: root, "toolUseId", "toolCallId", "tool_use_id", "tool_call_id")?.nonEmpty
+                ?? (toolCall?["id"] as? String)?.nonEmpty,
             toolName: toolName, toolInput: rawToolInput.map { decodeToolInput($0, toolName: toolName) },
             agentId: firstString(in: root, "agentId", "agent_id", "subagent_id")?.nonEmpty,
             agentType: firstString(in: root, "agentType", "agent_type", "subagentType", "subagent_type")?.nonEmpty,
-            parentSessionId: firstString(in: root, "parentSessionId", "parent_session_id", "parent_conversation_id")?.nonEmpty,
+            parentSessionId: firstString(in: root, "parentSessionId", "parent_session_id", "parent_conversation_id", "rootConversationId")?.nonEmpty,
             description: firstString(in: root, "description")?.nonEmpty,
             lastAssistantMessage: firstString(in: root, "lastAssistantMessage", "last_assistant_message", "promptResponse", "prompt_response"),
             notificationType: firstString(in: root, "notificationType", "notification_type"),
@@ -319,17 +321,18 @@ extension HookPayload: Decodable {
         turnId = values.first(String.self, "turnId", "turn_id")
         promptId = values.first(String.self, "promptId")
         approvalsReviewer = values.first(String.self, "approvalsReviewer", "approvals_reviewer")
-        prompt = values.first(String.self, "prompt")
+        prompt = values.first(String.self, "prompt", "lastUserInput")
         source = values.first(String.self, "source")
         reason = values.first(String.self, "reason", "status", "terminationReason")
         let toolCall = values.first(JSONValue.self, "toolCall")
         toolCallID = values.first(String.self, "toolUseId", "toolCallId", "tool_use_id", "tool_call_id")?.nonEmpty
+            ?? toolCall?["id"]?.string?.nonEmpty
         toolName = values.first(String.self, "toolName", "tool_name") ?? toolCall?["name"]?.string
         toolInput = values.first(JSONValue.self, "toolInput", "tool_input") ?? toolCall?["args"]
         invocationNum = values.first(Int.self, "invocationNum")
         agentId = values.first(String.self, "agentId", "agent_id", "subagent_id")?.nonEmpty
         agentType = values.first(String.self, "agentType", "agent_type", "subagentType", "subagent_type")?.nonEmpty
-        parentSessionId = values.first(String.self, "parentSessionId", "parent_session_id", "parent_conversation_id")?.nonEmpty
+        parentSessionId = values.first(String.self, "parentSessionId", "parent_session_id", "parent_conversation_id", "rootConversationId")?.nonEmpty
         description = values.first(String.self, "description")?.nonEmpty
         lastAssistantMessage = values.first(
             String.self, "lastAssistantMessage", "last_assistant_message", "promptResponse", "prompt_response"

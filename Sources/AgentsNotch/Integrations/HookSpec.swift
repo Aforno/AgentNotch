@@ -47,10 +47,11 @@ extension AgentProvider {
             HookSpec(path: ".gemini/settings.json", layout: .grouped, events: [
                 "SessionStart", "BeforeAgent", "BeforeTool", "AfterTool", "Notification", "AfterAgent", "SessionEnd",
             ])
-        // PreToolUse gates tools there: `{}` is an unknown decision and denies the call.
         case .antigravity:
-            HookSpec(path: ".gemini/config/hooks.json", layout: .named, events: ["PreInvocation", "PostToolUse", "Stop"],
-                     trustInstructions: "Restart Antigravity after installing, then start a new conversation.")
+            // Observe completed tools only. PreToolUse participates in permission decisions.
+            HookSpec(path: ".gemini/config/hooks.json", layout: .named, events: [
+                "SessionStart", "PreInvocation", "PostToolUse", "Stop",
+            ], trustInstructions: "Restart Antigravity after installing, then start a new conversation.")
         case .openCode:
             HookSpec(path: ".config/opencode/plugins/agentnotch.js", layout: .plugin, events: [],
                      trustInstructions: "Restart OpenCode after installing the plugin, then start a new session.")
@@ -67,16 +68,4 @@ extension AgentProvider {
     }
 
     func hooksURL(home: URL) -> URL { home.appendingPathComponent(hooks.path) }
-
-    /// Top-level config directory used to detect whether the provider is present on this Mac.
-    var configDirectory: String {
-        switch self {
-        case .codex: ".codex"
-        case .claudeCode: ".claude"
-        case .grok: ".grok"
-        case .geminiCLI: ".gemini"
-        case .antigravity: ".gemini/config"
-        case .openCode: ".config/opencode"
-        }
-    }
 }

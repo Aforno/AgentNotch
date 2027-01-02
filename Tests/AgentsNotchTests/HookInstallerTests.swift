@@ -183,6 +183,43 @@ struct HookInstallerTests {
         #expect(installer.detectedProviders() == [.claudeCode, .grok])
     }
 
+    @Test(arguments: ["config", "antigravity", "antigravity-cli"])
+    func antigravityDoesNotImplyGeminiCLI(directory: String) throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        try FileManager.default.createDirectory(at: home.appendingPathComponent(".gemini/\(directory)"), withIntermediateDirectories: true)
+        #expect(installer.detectedProviders() == [.antigravity])
+        try writeSettings(.geminiCLI, "{}")
+        #expect(installer.detectedProviders() == [.antigravity, .geminiCLI])
+    }
+
+    @Test func antigravityRefreshAddsOnePassiveStartAndLeavesLegacyGeminiAlone() async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        try writeSettings(.geminiCLI, #"{"model":{"name":"custom"}}"#)
+        try await installer.install(.geminiCLI, answering: false)
+        let legacy = AgentProvider.geminiCLI.hooksURL(home: home)
+        let original = try Data(contentsOf: legacy)
+        #expect(try await installer.refresh(.antigravity, answering: false) == false)
+
+        let command = "'\(installer.relay.path)' '--provider' 'antigravity' '--event'"
+        try writeSettings(.antigravity, #"""
+        {"custom":{"Stop":[{"type":"command","command":"say done"}]},
+         "agentnotch":{"PreInvocation":[{"type":"command","command":"\#(command) 'PreInvocation'"}]}}
+        """#)
+        for _ in 0..<2 { #expect(try await installer.refresh(.antigravity, answering: true)) }
+        let hooks = try #require(try settings(.antigravity)["agentnotch"] as? [String: [[String: Any]]])
+        #expect(hooks.keys.sorted() == ["PostToolUse", "PreInvocation", "SessionStart", "Stop"])
+        for name in ["SessionStart", "PreInvocation", "Stop"] {
+            #expect(hooks[name]?.compactMap { $0["command"] as? String } == ["\(command) '\(name)'"])
+        }
+        let group = try #require(hooks["PostToolUse"]?.first)
+        #expect(group["matcher"] as? String == ".*")
+        #expect((group["hooks"] as? [[String: Any]])?.first?["command"] as? String == "\(command) 'PostToolUse'")
+        try await installer.uninstall(.antigravity)
+        #expect(try settings(.antigravity).keys.sorted() == ["custom"])
+        #expect(try Data(contentsOf: legacy) == original)
+        #expect(try installer.isInstalled(.geminiCLI))
+    }
+
     @Test func relaySelfTestReportsMissingExecutable() {
         let missing = home.appendingPathComponent("missing-relay")
         if case .passed = Integrations.runRelayTest(relay: missing, provider: .codex) {
