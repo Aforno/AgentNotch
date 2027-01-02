@@ -5,9 +5,9 @@ enum AgentProvider: String, Codable, CaseIterable, Identifiable, Sendable {
     case codex
     case claudeCode = "claude-code"
     case grok
-    case geminiCLI = "gemini-cli"
     case antigravity
     case openCode = "opencode"
+    case geminiCLI = "gemini-cli"
 
     /// Older desktop sessions and their embedded events used a separate provider.
     init(from decoder: Decoder) throws {
@@ -30,9 +30,9 @@ enum AgentProvider: String, Codable, CaseIterable, Identifiable, Sendable {
         case .codex: "Codex"
         case .claudeCode: "Claude"
         case .grok: "Grok Build"
-        case .geminiCLI: "Gemini"
         case .antigravity: "Antigravity"
         case .openCode: "OpenCode"
+        case .geminiCLI: "Gemini CLI (legacy)"
         }
     }
 

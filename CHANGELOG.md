@@ -15,6 +15,9 @@ use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Notch. The notch uses less animation and pointer tracking when idle.
 - Activity Center caches search results. Session history moves to a local
   SQLite database on first launch so updates only write changed sessions.
+- Antigravity now tracks native session starts and current file edits. Setup
+  detects it separately from Gemini CLI, which remains available as a legacy
+  integration with its existing hooks and history.
 
 ### Fixed
 

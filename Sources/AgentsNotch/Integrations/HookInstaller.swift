@@ -35,13 +35,21 @@ actor HookInstaller {
 
     nonisolated var relay: URL { home.appendingPathComponent(".agentnotch/bin/agentnotch-hook") }
 
-    /// True when the provider's config directory already exists on disk.
+    /// Both Google integrations use ~/.gemini. Only the legacy CLI uses its top-level settings file.
     nonisolated func isDetected(_ provider: AgentProvider) -> Bool {
-        let directories = provider == .grok ? [provider.configDirectory, ".cursor"] : [provider.configDirectory]
-        return directories.contains { directory in
+        func exists(_ relativePath: String, directory: Bool = true) -> Bool {
             var isDirectory: ObjCBool = false
-            let path = home.appendingPathComponent(directory).path
-            return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue
+            let path = home.appendingPathComponent(relativePath).path
+            return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue == directory
+        }
+        return switch provider {
+        case .codex: exists(".codex")
+        case .claudeCode: exists(".claude")
+        case .grok: exists(".grok") || exists(".cursor")
+        case .antigravity:
+            ["config", "antigravity", "antigravity-cli", "antigravity-ide"].contains { exists(".gemini/\($0)") }
+        case .openCode: exists(".config/opencode")
+        case .geminiCLI: exists(provider.hooks.path, directory: false)
         }
     }
 

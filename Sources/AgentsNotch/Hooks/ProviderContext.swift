@@ -364,20 +364,28 @@ extension HookMapper {
     static func normalize(_ payload: inout HookPayload, provider: AgentProvider, agentPID: Int32?) {
         switch provider {
         case .antigravity:
+            if payload.parentSessionId == payload.sessionId { payload.parentSessionId = nil }
             let renames = ["client_create_file": "write_to_file", "client_write_file": "write_to_file",
                            "client_edit_file": "replace_file_content", "client_view_file": "view_file"]
             payload.toolName = toolID(payload.toolName).flatMap { renames[$0] } ?? payload.toolName
             if case var .object(input) = payload.toolInput {
                 input["command"] = input["command"] ?? input["CommandLine"] ?? input["command_line"]
-                input["file_path"] = input["file_path"] ?? ["TargetFile", "target_file", "AbsolutePath", "absolute_path"]
+                input["file_path"] = input["file_path"] ?? ["Path", "TargetFile", "target_file", "AbsolutePath", "absolute_path"]
                     .lazy.compactMap { input[$0] }.first
                 payload.toolInput = .object(input)
             }
-            switch payload.hook {
-            case .userPromptSubmit where payload.invocationNum == 0: payload.hookEventName = HookEventName.sessionStart.rawValue
-            case .postToolUse where payload.error?.nonEmpty != nil: payload.hookEventName = HookEventName.postToolUseFailure.rawValue
-            case .stop where normalized(payload.reason) == "max_steps_exceeded":
+            switch (payload.hook, normalized(payload.reason)) {
+            // Only the first model call starts a turn. Later calls must not reset its timer.
+            case (.preInvocation, _) where (payload.invocationNum ?? 0) == 0:
+                payload.hookEventName = HookEventName.userPromptSubmit.rawValue
+            case (.postToolUse, _) where payload.error?.nonEmpty != nil:
+                payload.hookEventName = HookEventName.postToolUseFailure.rawValue
+            case (.stop, "max_steps_exceeded"), (.stop, "max_invocations"), (.stop, "max_forced_invocations"):
                 payload.hookEventName = HookEventName.stopCancelled.rawValue; payload.reason = "max_turns"
+            case (.stop, "max_token_budget_exceeded"):
+                payload.hookEventName = HookEventName.stopFailure.rawValue
+                payload.error = payload.error?.nonEmpty ?? "Token budget exceeded"
+            case (.stop, "user_canceled"): payload.hookEventName = HookEventName.stopCancelled.rawValue
             default: break
             }
         case .grok where payload.hook == .sessionStart:

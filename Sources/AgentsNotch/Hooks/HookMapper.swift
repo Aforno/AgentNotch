@@ -117,9 +117,9 @@ enum HookMapper {
             case .grok: payload.source == "print"
             default: !["resume", "compact", "compaction"].contains(normalized(payload.source))
             }
-            let name = ProjectIdentity.name(of: payload.cwd) ?? "\(provider.displayName) session"
+            let name = ProjectIdentity.name(of: payload.cwd) ?? (provider == .antigravity ? nil : "\(provider.displayName) session")
             return starts ? event(.starting, "Session started", task: name) : nil
-        case .userPromptSubmit:
+        case .userPromptSubmit, .preInvocation:
             let prompt = provider == .grok ? payload.prompt.map(unwrapGrokQuery) : payload.prompt
             return event(.thinking, "Thinking", task: prompt.flatMap(TaskTitle.fromPrompt))
         case .preToolUse where tool == "askuserquestion" || tool == "ask_question":
@@ -192,6 +192,8 @@ enum HookMapper {
         let command = input?["command"]?.string
         let isEdit = ["apply_patch", "edit", "write", "multiedit", "notebookedit", "patch", "write_to_file",
                       "replace_file_content", "multi_replace_file_content", "search_replace"].contains(tool)
+            || (provider == .antigravity && ["write_file", "edit_file"].contains(tool))
+            || (provider == .geminiCLI && ["write_file", "replace"].contains(tool))
         if isEdit {
             event.file = input?.string("file_path", "filePath", "path") ?? command.flatMap(patchedFile)
         }
