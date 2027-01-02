@@ -254,6 +254,7 @@ actor HookInstaller {
         let named = spec.layout == .named
         let key = named ? "agentnotch" : "hooks"
         guard var hooks = (root[key] ?? [String: Any]()) as? [String: Any] else { throw Failure.notJSONObject(path) }
+        let existingInterrupt = hooks["Interrupt"] != nil
         for (event, value) in hooks {
             guard let entries = value as? [[String: Any]] else {
                 if installing, spec.events.contains(event) { throw Failure.notJSONObject("\(path) (\(event))") }
@@ -276,6 +277,8 @@ actor HookInstaller {
         }
         if installing {
             for event in spec.events {
+                if provider == .claudeCode, event == "Interrupt",
+                   !ClaudeCodeVersion.supportsInterrupt(home: home, alreadyConfigured: existingInterrupt) { continue }
                 hooks[event] = (hooks[event] as? [[String: Any]] ?? []) + entries(provider, spec: spec, event: event, answers: answers)
             }
             if spec.layout == .flat { root["version"] = root["version"] ?? 1 }

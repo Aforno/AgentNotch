@@ -50,12 +50,18 @@ struct HookMapperTests {
         """#
         let interrupt = try #require(intake(cancelled)?.events.first)
         session.apply(interrupt)
-        session.apply(try event("PostToolUse", prompt: "next"))
+        for _ in 0...AgentSession.eventLimit {
+            session.apply(try event("PostToolUse", prompt: "next"))
+        }
+        session = try JSONDecoder().decode(AgentSession.self, from: JSONEncoder().encode(session))
         session.apply(try event("Stop", prompt: "next"))
         session.apply(try event("UserPromptSubmit", prompt: "next"))
         #expect(session.state == .completed && session.activity == "Stopped")
         #expect(session.completedAt == interrupt.timestamp)
         #expect(session.pendingReplies.isEmpty)
+        #expect(session.endedByClaudeInterrupt)
+        session.apply(try event("SessionStart", prompt: "third"))
+        #expect(session.state == .starting && !session.endedByClaudeInterrupt)
         session.apply(try event("UserPromptSubmit", prompt: "third"))
         #expect(session.state == .thinking)
     }

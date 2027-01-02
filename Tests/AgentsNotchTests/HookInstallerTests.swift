@@ -72,6 +72,25 @@ struct HookInstallerTests {
         #expect((blocking["args"] as? [String])?.contains("--answer") == true)
     }
 
+    @Test func claudeRefreshEnablesInterruptOnlyAfterUpgrade() async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        let launcher = home.appendingPathComponent(".local/bin/claude")
+        let versions = home.appendingPathComponent(".local/share/claude/versions")
+        try FileManager.default.createDirectory(at: launcher.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: versions, withIntermediateDirectories: true)
+        try await installer.install(.claudeCode, answering: false)
+        for version in ["2.1.334", "2.1.335"] {
+            let binary = versions.appendingPathComponent(version)
+            try Data().write(to: binary)
+            try FileManager.default.createSymbolicLink(at: launcher, withDestinationURL: binary)
+            #expect(try await installer.refresh(.claudeCode, answering: false))
+            let hooks = try #require(try settings(.claudeCode)["hooks"] as? [String: Any])
+            #expect((hooks["Interrupt"] != nil) == (version == "2.1.335"))
+            #expect(hooks["Stop"] != nil)
+            try FileManager.default.removeItem(at: launcher)
+        }
+    }
+
     @Test func claudeRefreshAddsOnePassiveInterruptAndKeepsCustomHooks() async throws {
         defer { try? FileManager.default.removeItem(at: home) }
         try writeSettings(.claudeCode, #"""
@@ -91,6 +110,8 @@ struct HookInstallerTests {
             let handlers = groups.flatMap { $0["hooks"] as? [[String: Any]] ?? [] }
             #expect(handlers.compactMap { $0["command"] as? String } == ["say stopped", installer.relay.path])
             #expect(handlers.last?["args"] as? [String] == ["--provider", "claude-code"])
+            #expect(handlers.last?["async"] as? Bool == true)
+            #expect(handlers.last?["timeout"] as? Int == 5)
         }
         try await installer.uninstall(.claudeCode)
         let hooks = try #require(try settings(.claudeCode)["hooks"] as? [String: [[String: Any]]])

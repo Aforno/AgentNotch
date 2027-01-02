@@ -38,7 +38,10 @@ table, and `HookMapper.map` is the single mapper.
   handlers by default. Ignores `idle_prompt` (a delayed ping after `Stop`).
   On startup, existing installations gain a passive
   [`Interrupt` hook](https://code.claude.com/docs/en/hooks#interrupt) for
-  Claude Code 2.1.335 and later. Interrupts from any source mark the turn
+  Claude Code 2.1.335 and later. Agent Notch checks the launcher and npm
+  package metadata without running Claude. If the version is unknown, it
+  only adds the handler when an `Interrupt` group already exists.
+  Interrupts from any source mark the turn
   as **Stopped**, release pending approvals, and skip completion alerts.
   When Claude supplies `prompt_id`, a delayed interrupt cannot end a newer
   prompt. Claude skips this hook on exit and when Ctrl+Enter sends queued
