@@ -13,8 +13,9 @@ When **Answer from the notch** is enabled:
   `--answer` with a 120-second timeout. Claude Code also adds synchronous
   `PreToolUse` matchers only for `AskUserQuestion` and `ExitPlanMode`; all other
   tools remain 5-second asynchronous observers.
-- **OpenCode** switches its `permission.ask` plugin bridge to wait for a
-  decision and assign `output.status`.
+- **OpenCode** waits for a decision on V2 `permission.evaluate` events whose
+  effect is `ask`. V1 uses `permission.ask` and `output.status`. If no answer
+  arrives, the original permission decision stands.
 - **Grok Build**, **Gemini CLI**, and **Antigravity** remain display-only.
 
 If the app is unavailable or no decision arrives before timeout, the hook writes
@@ -64,10 +65,13 @@ table, and `HookMapper.map` is the single mapper.
   matchers use `.*` (`*` is invalid regex). Do not install `PreToolUse` (it
   requires `allow`/`deny`/`ask` and treats `{}` as deny). `Stop` writes
   `{"decision":"stop"}` so the turn can end.
-- **OpenCode**: The generated plugin writes hook frames directly to the Unix
-  socket. It orders writes per session and lets later events through while a
-  permission request waits for an answer. Unserializable metadata leaves the
-  provider's own decision unchanged.
+- **OpenCode** uses one [dual-version plugin](https://opencode.ai/docs/build/plugins/migrate-v1)
+  for V2 and V1 starting at 1.18.29. Agent Notch refreshes its managed plugin
+  on startup. Restart OpenCode to load the update. V2 subscribes to admitted
+  prompts, execution outcomes, forms, and permission replies. Tool hooks
+  report individual calls and failures. Both versions write frames directly
+  to the Unix socket in session order while allowing later events through
+  during an outstanding permission request.
 
 All disk reads for enrichment live in `ProviderContext` (titles, hierarchy,
 workflows, and the Codex reviewer lookup). They never invent a live

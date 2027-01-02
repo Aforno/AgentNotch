@@ -220,8 +220,8 @@ struct HookPerformanceTests {
 
         let pluginPathJSON = String(decoding: try JSONEncoder().encode(plugin.path), as: UTF8.self)
         let script = """
-        import { AgentNotchPlugin } from \(pluginPathJSON);
-        const hooks = await AgentNotchPlugin({ directory: "/repo" });
+        import plugin from \(pluginPathJSON);
+        const hooks = await plugin.server({ directory: "/repo" });
         const cyclic = {};
         cyclic.self = cyclic;
         for (const metadata of [cyclic, { count: 1n }]) {
@@ -256,6 +256,66 @@ struct HookPerformanceTests {
         let bunOut = try await bunTask.value
         #expect(bunOut.status == 0, "bun stderr: \(String(decoding: bunOut.stderr, as: UTF8.self))")
         #expect(String(decoding: bunOut.stdout, as: UTF8.self) == "allow")
+    }
+
+    @Test func openCodeV2ForwardsEventsAndAnswersOnlyUndecidedPermissions() async throws {
+        guard let bun = findExecutable("bun") else { return }
+        let dir = tempDir("oc2")
+        let sock = dir.appendingPathComponent("agent.sock")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let plugin = dir.appendingPathComponent("bridge.mjs")
+        try OpenCodePluginTemplate.data(socketURL: sock, answering: true).write(to: plugin)
+
+        let (events, published) = AsyncStream.makeStream(of: HookRequest.self)
+        let server = HookServer(url: sock, handler: { request in
+            let output = request.answer ? #"{"hookSpecificOutput":{"decision":{"behavior":"deny"}}}"# : "{}"
+            return (.reply(Data(output.utf8)), { published.yield(request) })
+        }, onHangUp: { _ in })
+        try server.start()
+        defer { server.stop() }
+        let path = String(decoding: try JSONEncoder().encode(plugin.path), as: UTF8.self)
+        let script = """
+        import plugin from \(path)
+        const hooks = {}
+        const domain = { hook(name, fn) { hooks[name] = fn } }
+        const sessionID = "oc2"
+        let signal, ready
+        const received = new Promise(resolve => { ready = resolve })
+        const cleanup = await plugin.setup({
+          location: { directory: "/repo" }, tool: domain, permission: domain,
+          event: { async *subscribe(options) {
+            signal = options.signal
+            const event = (type, data) => ({ type, data: { sessionID, ...data } })
+            yield { ...event("session.created"), location: { directory: "/other" } }
+            yield event("session.created", { parentID: "parent" })
+            yield event("session.inbox.enqueued", { item: { type: "user", payload: { text: "Read this" } } })
+            yield event("session.execution.interrupted", { reason: "user" })
+            ready()
+          } },
+        })
+        await received
+        const tool = { sessionID, id: "call", tool: "read", input: { filePath: "a" } }
+        await hooks["execute.before"](tool)
+        await hooks["execute.after"]({ ...tool, status: "error", error: { message: "missing" } })
+        for (const effect of ["allow", "deny", "ask"]) {
+          const event = { sessionID, effect, action: "read" }
+          await hooks.evaluate(event)
+          if (event.effect !== (effect === "ask" ? "deny" : effect)) throw Error("Unexpected decision")
+        }
+        await cleanup()
+        if (!signal.aborted) throw Error("Subscription left active")
+        """
+        let run = blockingClient { try self.runProcess(bun, arguments: ["-e", script]) }
+        var requests: [HookRequest] = []
+        for _ in 0..<6 { requests.append(try await next(from: events)) }
+        let output = try await run.value
+        #expect(output.status == 0, "bun stderr: \(String(decoding: output.stderr, as: UTF8.self))")
+        let mapped = requests.compactMap { HookMapper.intake($0, home: dir)?.events.first }
+        #expect(mapped.map(\.hook) == [.sessionStart, .userPromptSubmit, .stopCancelled, .preToolUse, .postToolUseFailure, .permissionRequest])
+        #expect(mapped.first?.parentSessionId == "opencode:parent")
+        #expect(mapped.dropFirst().first?.task == "Read this")
+        #expect(requests.filter(\.answer).count == 1)
     }
 
     @Test func hookServerHandlesHundredConnectionBurstWithoutDrops() async throws {

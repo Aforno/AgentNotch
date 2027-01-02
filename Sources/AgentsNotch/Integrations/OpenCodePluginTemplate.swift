@@ -6,10 +6,12 @@ import Foundation
 enum OpenCodePluginTemplate {
     static let marker = "// Managed by Agent Notch."
 
+    private static let entrypoint = #"export default { id: "agentnotch", setup, server }"#
+
     static func isOwned(_ data: Data) -> Bool {
         let source = String(decoding: data, as: UTF8.self)
-        return source.contains(marker)
-            && source.contains("export const AgentNotchPlugin")
+        guard source.contains(marker) else { return false }
+        return source.contains("export const AgentNotchPlugin") || source.contains(entrypoint)
     }
 
     static func data(socketURL: URL = HookSocket.defaultURL, answering: Bool = false) -> Data {
@@ -169,7 +171,7 @@ enum OpenCodePluginTemplate {
 
         const errorMessage = (error) => error?.data?.message ?? error?.message ?? String(error ?? "OpenCode session failed")
 
-        export const AgentNotchPlugin = async ({ directory }) => ({
+        const server = async ({ directory }) => ({
           event: async ({ event }) => {
             const properties = event?.properties ?? {}
             const info = properties.info ?? {}
@@ -283,6 +285,80 @@ enum OpenCodePluginTemplate {
             })
           },
         })
+
+        // Observe admitted prompts, not pre-admission attempts. Idle also follows failures,
+        // so only execution outcomes settle turns.
+        const lifecycle = {
+          "session.created": "SessionStart",
+          "session.inbox.enqueued": "UserPromptSubmit",
+          "session.execution.started": "UserPromptSubmit",
+          "session.execution.succeeded": "Stop",
+          "session.execution.failed": "StopFailure",
+          "session.execution.interrupted": "Interrupt",
+          "session.deleted": "SessionEnd",
+          "form.created": "Notification",
+          "form.replied": "UserPromptSubmit",
+          "form.cancelled": "UserPromptSubmit",
+          "permission.replied": "UserPromptSubmit",
+        }
+
+        const observe = async (ctx, signal) => {
+          const stream = ctx.event.subscribe({ signal, types: Object.keys(lifecycle) })
+          for await (const event of stream) {
+            const { type, data, created, location } = event
+            if (signal.aborted) return
+            if (location && (location.directory !== ctx.location.directory ||
+                location.workspaceID !== ctx.location.workspaceID)) continue
+            const hook = lifecycle[type]
+            if (!hook || (type === "session.inbox.enqueued" && data.item.type !== "user")) continue
+            emit({
+              session_id: data.sessionID ?? data.form?.sessionID,
+              cwd: data.location?.directory ?? location?.directory ?? ctx.location.directory,
+              hook_event_name: type === "permission.replied" && data.reply === "reject" ? "PermissionDenied" : hook,
+              timestamp: created,
+              parent_session_id: data.parentID,
+              prompt: data.item?.payload?.text,
+              reason: data.reason,
+              error: data.error && errorMessage(data.error),
+              notification_type: data.form && "agent_needs_input",
+              message: data.form?.fields?.[0]?.title ?? data.form?.title,
+            })
+          }
+        }
+
+        const setup = async (ctx) => {
+          const cwd = ctx.location.directory
+          for (const phase of ["execute.before", "execute.after"]) {
+            await ctx.tool.hook(phase, (event) => {
+              const failed = event.status === "error"
+              emit({
+                session_id: event.sessionID, cwd,
+                hook_event_name: phase === "execute.before" ? "PreToolUse" : failed ? "PostToolUseFailure" : "PostToolUse",
+                tool_name: event.tool, tool_input: event.input, tool_call_id: event.id,
+                error: failed ? errorMessage(event.error) : undefined,
+              })
+            })
+          }
+          await ctx.permission.hook("evaluate", async (event) => {
+            // Evaluation also runs for pre-approved actions. Only participate in actual prompts.
+            if (event.effect !== "ask") return
+            const payload = {
+              session_id: event.sessionID, cwd, hook_event_name: "PermissionRequest",
+              tool_name: event.action, tool_input: event.metadata, tool_call_id: event.source?.id,
+            }
+            if (!answering) return emit(payload)
+            const decision = await send(payload, true)
+            if (decision) event.effect = decision
+          })
+          const controller = new AbortController()
+          void observe(ctx, controller.signal).catch((error) => {
+            if (!controller.signal.aborted) console.warn("Agent Notch event subscription failed", error)
+          })
+          return () => controller.abort()
+        }
+
+        // OpenCode 1.18.29+ calls server(), while OpenCode 2 calls setup().
+        \(entrypoint)
         """
         return Data((source + "\n").utf8)
     }
