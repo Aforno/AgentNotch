@@ -55,9 +55,9 @@ table, and `HookMapper.map` is the single mapper.
     `agent -p` runs can appear at session start. Agent Notch tracks the agent
     process past shell wrappers so closing a terminal can settle a session
     even when no `sessionEnd` arrives.
-- **Antigravity** uses a named `agentnotch` entry in the app and CLI's shared
+- **Antigravity** uses a named `agentnotch` entry in the app, IDE, and CLI’s shared
   [hooks file](https://antigravity.google/docs/hooks/). Setup detects the
-  `config`, `antigravity`, or `antigravity-cli` directory under `~/.gemini`.
+  `config`, `antigravity`, `antigravity-ide`, or `antigravity-cli` directory under `~/.gemini`.
   - `SessionStart` opens the conversation. The first `PreInvocation` starts
     the turn and supplies its title from `lastUserInput`. Further model calls
     show thinking without restarting the timer. The relay passes `--event`

@@ -183,7 +183,7 @@ struct HookInstallerTests {
         #expect(installer.detectedProviders() == [.claudeCode, .grok])
     }
 
-    @Test(arguments: ["config", "antigravity", "antigravity-cli"])
+    @Test(arguments: ["config", "antigravity", "antigravity-cli", "antigravity-ide"])
     func antigravityDoesNotImplyGeminiCLI(directory: String) throws {
         defer { try? FileManager.default.removeItem(at: home) }
         try FileManager.default.createDirectory(at: home.appendingPathComponent(".gemini/\(directory)"), withIntermediateDirectories: true)

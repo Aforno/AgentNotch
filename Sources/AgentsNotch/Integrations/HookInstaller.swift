@@ -46,7 +46,8 @@ actor HookInstaller {
         case .codex: exists(".codex")
         case .claudeCode: exists(".claude")
         case .grok: exists(".grok") || exists(".cursor")
-        case .antigravity: exists(".gemini/config") || exists(".gemini/antigravity") || exists(".gemini/antigravity-cli")
+        case .antigravity:
+            ["config", "antigravity", "antigravity-cli", "antigravity-ide"].contains { exists(".gemini/\($0)") }
         case .openCode: exists(".config/opencode")
         case .geminiCLI: exists(provider.hooks.path, directory: false)
         }
