@@ -121,16 +121,27 @@ actor HookInstaller {
 
     func install(_ provider: AgentProvider, answering: Bool) throws {
         try copyRelay()
-        _ = try write(provider, installing: true, answering: answering, onlyIfInstalled: false, syncRelay: false)
+        _ = try writeInstallation(provider, answering: answering, onlyIfInstalled: false, syncRelay: false)
     }
 
     func uninstall(_ provider: AgentProvider) throws {
-        _ = try write(provider, installing: false, answering: false, onlyIfInstalled: false, syncRelay: false)
+        // A broken configuration must not leave the other Grok Build hooks running.
+        var firstFailure: Error?
+        for spec in provider.hookSpecs {
+            do {
+                if let edit = try prepareEdit(provider, spec: spec, installing: false, answering: false, onlyIfInstalled: false) {
+                    try apply(edit, for: provider)
+                }
+            } catch {
+                firstFailure = firstFailure ?? error
+            }
+        }
+        if let firstFailure { throw firstFailure }
     }
 
     /// Brings installed hooks and the relay up to date, including single-surface Grok Build installs.
     func refresh(_ provider: AgentProvider, answering: Bool, syncRelay: Bool = true) throws -> Bool {
-        try write(provider, installing: true, answering: answering, onlyIfInstalled: true, syncRelay: syncRelay)
+        try writeInstallation(provider, answering: answering, onlyIfInstalled: true, syncRelay: syncRelay)
     }
 
     private func copyRelay() throws {
@@ -142,15 +153,15 @@ actor HookInstaller {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: relay.path)
     }
 
-    private func write(
-        _ provider: AgentProvider, installing: Bool, answering: Bool, onlyIfInstalled: Bool, syncRelay: Bool
+    private func writeInstallation(
+        _ provider: AgentProvider, answering: Bool, onlyIfInstalled: Bool, syncRelay: Bool
     ) throws -> Bool {
         // Either legacy Grok or Cursor hooks establish that the integration is enabled.
         // Prepare the missing configuration only during migration, before writing either file.
         var edits: [Edit] = []
         var missing: [HookSpec] = []
         for spec in provider.hookSpecs {
-            if let edit = try prepareEdit(provider, spec: spec, installing: installing, answering: answering,
+            if let edit = try prepareEdit(provider, spec: spec, installing: true, answering: answering,
                                           onlyIfInstalled: onlyIfInstalled) {
                 edits.append(edit)
             } else {
@@ -164,14 +175,16 @@ actor HookInstaller {
                 }
             }
         }
-        if syncRelay, installing, !edits.isEmpty { try copyRelay() }
-        for edit in edits {
-            try Self.replace(at: edit.url, original: edit.original, updated: edit.updated)
-            if provider == .grok {
-                Self.grokInstallCache.withLock { _ = $0.removeValue(forKey: provider.hooksURL(home: home).path) }
-            }
-        }
+        if syncRelay, !edits.isEmpty { try copyRelay() }
+        for edit in edits { try apply(edit, for: provider) }
         return !edits.isEmpty
+    }
+
+    private func apply(_ edit: Edit, for provider: AgentProvider) throws {
+        try Self.replace(at: edit.url, original: edit.original, updated: edit.updated)
+        if provider == .grok {
+            Self.grokInstallCache.withLock { _ = $0.removeValue(forKey: provider.hooksURL(home: home).path) }
+        }
     }
 
     private struct Edit {

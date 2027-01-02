@@ -141,6 +141,27 @@ struct HookInstallerTests {
         }
     }
 
+    @Test(arguments: [".cursor/hooks.json", ".grok/hooks/agentnotch.json"])
+    func grokRemovalCleansHealthyFileAndReportsBrokenSibling(brokenPath: String) async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        try await installer.install(.grok, answering: false)
+        let broken = home.appendingPathComponent(brokenPath)
+        let healthySpec = try #require(AgentProvider.grok.hookSpecs.first { $0.path != brokenPath })
+        let healthy = home.appendingPathComponent(healthySpec.path)
+        let original = try Data(contentsOf: broken)
+        let malformed = Data("{".utf8)
+        try malformed.write(to: broken)
+
+        await #expect(throws: HookInstaller.Failure.self) { try await installer.uninstall(.grok) }
+        #expect(try Data(contentsOf: broken) == malformed)
+        let root = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: healthy)) as? [String: Any])
+        #expect((root["hooks"] as? [String: Any])?.isEmpty == true)
+
+        try original.write(to: broken)
+        try await installer.uninstall(.grok)
+        #expect(try !installer.isInstalled(.grok))
+    }
+
     @Test func malformedDesktopHooksPreventPartialGrokBuildInstall() async throws {
         defer { try? FileManager.default.removeItem(at: home) }
         let desktop = home.appendingPathComponent(".cursor/hooks.json")
