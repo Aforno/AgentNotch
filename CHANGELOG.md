@@ -6,6 +6,13 @@ use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.5.0] - 2027-01-02
+
+### Added
+
+- Hover over Install in Settings to read the changelog for an available
+  update. Move the pointer into the preview to scroll through longer notes.
+
 ### Changed
 
 - Grok and Cursor now appear together as Grok Build. Existing installations
