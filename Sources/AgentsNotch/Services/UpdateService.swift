@@ -51,7 +51,7 @@ enum UpdateState {
     case upToDate
     /// This build is newer than the newest stable release; the next update comes from Stable.
     case aheadOfStable
-    case available(version: String, reply: (SPUUserUpdateChoice) -> Void)
+    case available(version: String, notes: String?, reply: (SPUUserUpdateChoice) -> Void)
     case downloading(version: String, progress: Double)
     case ready(version: String, reply: (SPUUserUpdateChoice) -> Void)
     case installing
@@ -160,7 +160,7 @@ final class UpdateService: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         cancelDownload?()
         cancelDownload = nil
         switch state {
-        case let .available(_, reply): reply(.dismiss)
+        case let .available(_, _, reply): reply(.dismiss)
         // Skipping a prepared installation also cancels Sparkle's install-on-quit.
         case let .ready(_, reply): reply(.skip)
         default: break
@@ -185,7 +185,7 @@ final class UpdateService: NSObject, SPUUserDriver, SPUUpdaterDelegate {
     }
 
     private func beginDownload() {
-        guard case let .available(version, reply) = state else { return }
+        guard case let .available(version, _, reply) = state else { return }
         state = .downloading(version: version, progress: 0)
         reply(.install)
     }
@@ -246,12 +246,12 @@ final class UpdateService: NSObject, SPUUserDriver, SPUUpdaterDelegate {
             if autoInstall { install() }
             return
         }
-        offer(version: item.displayVersionString, reply: reply)
+        offer(version: item.displayVersionString, notes: item.itemDescription?.nonEmpty, reply: reply)
     }
 
     /// Keep a manual offer available or start the download authorized by preferences.
-    func offer(version: String, reply: @escaping (SPUUserUpdateChoice) -> Void) {
-        state = .available(version: version, reply: reply)
+    func offer(version: String, notes: String? = nil, reply: @escaping (SPUUserUpdateChoice) -> Void) {
+        state = .available(version: version, notes: notes, reply: reply)
         if autoInstall { beginDownload() }
     }
 
